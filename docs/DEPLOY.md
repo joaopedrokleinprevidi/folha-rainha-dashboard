@@ -359,3 +359,11 @@ O que muda em relação à Vercel:
   Dockerfile já consulta.
 - O dashboard pode continuar na Vercel apontando `API_URL` para o novo domínio, ou ir para o mesmo
   servidor. As duas combinações funcionam; o cookie cross-domain já está resolvido.
+
+# Por que gru1
+
+As funcoes rodam em `gru1` (Sao Paulo) porque o banco fica no Supabase
+`sa-east-1`. No padrao `iad1` (Washington) cada ida e volta ao banco cruzava
+~9000 km: um `SELECT 1` no `/health` custava 1.2-2.9s e o `/analytics/overview`,
+que faz dezenas de round trips, levava 8.3s. Mantenha as funcoes na mesma
+regiao do banco.

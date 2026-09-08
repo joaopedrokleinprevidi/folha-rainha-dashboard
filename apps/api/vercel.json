@@ -3,7 +3,6 @@
   "buildCommand": "npm run vercel-build",
   "outputDirectory": "public",
   "framework": null,
-  "comment_regions": "São Paulo, because the database is in Supabase sa-east-1. On the default iad1 every query crossed ~9000km: a bare SELECT 1 cost ~1.5s and an analytics page, which issues dozens of round trips, took over 8s. Keep this in the same region as the database.",
   "regions": ["gru1"],
   "functions": {
     "api/index.js": { "maxDuration": 60, "memory": 1024 }

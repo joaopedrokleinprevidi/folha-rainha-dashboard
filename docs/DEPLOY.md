@@ -9,26 +9,16 @@ ajuste de variáveis depois. O roteiro abaixo já está nessa ordem.
 
 ---
 
-## Passo 0 — Antes de tudo: crie a baseline de migrations
+## Passo 0 — Migrations (já existem)
 
-O repositório versiona `schema.prisma`, mas **ainda não tem** a pasta `prisma/migrations/`; o
-desenvolvimento local usa `prisma db push`. Produção precisa de migrations versionadas, senão
-`prisma migrate deploy` não terá o que aplicar.
+O repositório versiona `prisma/migrations/` desde `20260907225325_init`. Não há baseline a criar.
 
-Rode isto **uma vez**, na sua máquina, com o Postgres local no ar:
+Cada mudança de schema é um `npm run db:migrate -w @folha/api` (que é `prisma migrate dev`) commitado
+junto com o código, e produção recebe com `db:deploy`.
 
-```bash
-docker compose up -d
-cd apps/api
-npx prisma migrate dev --name init
-```
-
-Isso cria `apps/api/prisma/migrations/<timestamp>_init/`. **Commite essa pasta.** Daí em diante, cada
-mudança de schema é um `npx prisma migrate dev --name <o_que_mudou>` commitado junto com o código.
-
-> Alternativa aceitável para o primeiro deploy, se você quiser publicar antes de organizar as
-> migrations: aplicar o schema direto com `prisma db push` apontando para a `DIRECT_URL` do Supabase.
-> Funciona, mas você fica sem histórico de schema. Prefira a baseline.
+> **`vercel-build` NÃO aplica migrations.** Ele é `prisma generate && nest build`. Aplicar o schema em
+> produção é um passo manual e deliberado — ver o Passo 5. Um deploy que altera o schema sem que você
+> rode `db:deploy` sobe uma API que consulta colunas inexistentes.
 
 ---
 

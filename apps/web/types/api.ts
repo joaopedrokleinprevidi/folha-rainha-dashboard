@@ -183,6 +183,24 @@ export interface UpdateVariantInput {
 
 // --- Orders ----------------------------------------------------------------
 
+/**
+ * PLATFORM rows are owned by the sync and are read-only here; MANUAL rows were
+ * typed into the dashboard and are the only ones /api/sales will edit.
+ */
+export type OrderSource = 'PLATFORM' | 'MANUAL';
+
+/**
+ * Where the sale actually happened. The whole reason manual sales exist: the
+ * storefront's own reports cannot see an Instagram DM or a WhatsApp order.
+ */
+export type OrderChannel =
+  | 'ONLINE_STORE'
+  | 'INSTAGRAM'
+  | 'WHATSAPP'
+  | 'IN_PERSON'
+  | 'MARKETPLACE'
+  | 'OTHER';
+
 export interface OrderListItem {
   id: string;
   number: number;
@@ -196,6 +214,9 @@ export interface OrderListItem {
   currency: string;
   itemCount: number;
   placedAt: string;
+  source: OrderSource;
+  /** Null on anything synced — no platform reports a channel. */
+  channel: OrderChannel | null;
 }
 
 export interface OrderItemDto {
@@ -229,6 +250,129 @@ export interface OrderDetail extends OrderListItem {
   items: OrderItemDto[];
   /** True when this order counts toward revenue metrics. */
   countsAsRevenue: boolean;
+  /** Normalised method — what a PaymentFeeRule is actually matched on. */
+  paymentMethodKind: PaymentMethodKind;
+  cardBrand: string | null;
+  installments: number | null;
+  /** Replaces the fee rules for this order alone. Null means "use the rules". */
+  feeOverride: number | null;
+  /** Produced for this order, so it never consumed shelf stock. */
+  isOnDemand: boolean;
+  notes: string | null;
+  /** Money lines the platform knows nothing about. */
+  adjustments: OrderAdjustmentDto[];
+  /** Their net effect on profit: positive costs money, negative adds it. */
+  adjustmentsTotal: number;
+}
+
+// --- Manual sales ----------------------------------------------------------
+//
+// Sales closed on Instagram or WhatsApp exist nowhere but here. Registering one
+// moves stock, revenue and profit exactly like a synced sale — which is why the
+// API answers with the ordinary `OrderDetail` and not a shape of its own.
+
+export interface ManualSaleItemInput {
+  variantId: string;
+  quantity: number;
+  /** Absent means "sell it at the variant's current price". */
+  unitPrice?: number;
+}
+
+/** An existing customer is named by id; a new one is typed in here. */
+export interface ManualSaleCustomerInput {
+  name: string;
+  email?: string | null;
+  phone?: string | null;
+}
+
+export interface CreateManualSaleInput {
+  /** Defaults to now. `AAAA-MM-DD` or a full ISO timestamp. */
+  placedAt?: string;
+  channel: OrderChannel;
+  /** Mutually exclusive with `customer`. */
+  customerId?: string;
+  customer?: ManualSaleCustomerInput;
+  items: ManualSaleItemInput[];
+  /** Rejected when larger than the subtotal the server computes. */
+  discount?: number;
+  shipping?: number;
+  paymentMethodKind: PaymentMethodKind;
+  cardBrand?: string | null;
+  installments?: number | null;
+  gateway?: string | null;
+  feeOverride?: number | null;
+  /** True leaves stock completely untouched: the goods were made to order. */
+  isOnDemand?: boolean;
+  notes?: string | null;
+  /** Links the sale to a coupon so the partner is credited. */
+  couponCode?: string;
+  /** Defaults to PAID. */
+  paymentStatus?: PaymentStatus;
+  /** Defaults to DELIVERED. */
+  fulfillmentStatus?: FulfillmentStatus;
+  storeId?: string;
+}
+
+/**
+ * Items are deliberately absent: changing a line would have to move stock,
+ * re-price the order and re-cut its commissions, so the sale is deleted and
+ * typed again instead.
+ */
+export interface UpdateManualSaleInput {
+  placedAt?: string;
+  channel?: OrderChannel;
+  paymentStatus?: PaymentStatus;
+  fulfillmentStatus?: FulfillmentStatus;
+  paymentMethodKind?: PaymentMethodKind;
+  cardBrand?: string | null;
+  installments?: number | null;
+  gateway?: string | null;
+  feeOverride?: number | null;
+  notes?: string | null;
+  discount?: number;
+  shipping?: number;
+}
+
+// --- Order adjustments -----------------------------------------------------
+//
+// The unexpected money a sale costs: a reprint, a courier that charged extra, a
+// package sent twice. Works on ANY order, synced or manual.
+
+/** `EXTRA_INCOME` adds to profit; the other three take away from it. */
+export type AdjustmentKind =
+  | 'EXTRA_COST'
+  | 'EXTRA_FEE'
+  | 'EXTRA_DISCOUNT'
+  | 'EXTRA_INCOME';
+
+export interface OrderAdjustmentDto {
+  id: string;
+  orderId: string;
+  orderNumber: number;
+  orderPlacedAt: string;
+  productId: string | null;
+  productName: string | null;
+  variantId: string | null;
+  variantName: string | null;
+  sku: string | null;
+  kind: AdjustmentKind;
+  description: string;
+  /** Always positive, as stored. `kind` decides the direction. */
+  amount: number;
+  /** What it does to profit: positive costs money, negative adds it. */
+  signedAmount: number;
+  createdAt: string;
+}
+
+export interface CreateAdjustmentInput {
+  kind: AdjustmentKind;
+  description: string;
+  /** Always positive — never negate it, the kind carries the sign. */
+  amount: number;
+  /** Links the cost to a product, so its screen can show what keeps happening. */
+  productId?: string;
+  /** Fills `productId` in on its own when only the variant is known. */
+  variantId?: string;
 }
 
 // --- Customers -------------------------------------------------------------
@@ -613,6 +757,11 @@ export interface PayoutRow {
   pending: number;
   approved: number;
   paid: number;
+}
+
+/** POST /commissions/bulk-status — how many entries actually changed status. */
+export interface BulkCommissionStatusResult {
+  updated: number;
 }
 
 // --- Operational lists -----------------------------------------------------

@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import { Package, Receipt, ShoppingBag, Wallet } from 'lucide-react';
 
 import { CustomersPanel } from '@/components/dashboard/customers-panel';
+import { GoalProgress } from '@/components/dashboard/goal-progress';
 import { InventoryAlerts } from '@/components/dashboard/inventory-alerts';
 import {
   DEFAULT_DASHBOARD_RANGE,
@@ -27,6 +28,7 @@ import { formatCurrency, formatDate, formatNumber } from '@/lib/format';
 import type {
   AnalyticsOverview,
   CustomerAnalytics,
+  GoalProgress as GoalProgressData,
   InventoryResponse,
   OrderListItem,
   Paginated,
@@ -55,30 +57,43 @@ export default async function DashboardPage({ searchParams }: DashboardPageProps
     range === 'custom' ? { range, from, to } : { range };
   const rangeQuery = buildQuery(rangeParams);
 
-  const [overview, revenue, topProducts, customers, recentOrders, outOfStock, lowStock] =
-    await Promise.all([
-      apiFetch<AnalyticsOverview>(`/analytics/overview${rangeQuery}`),
-      apiFetch<RevenueSeries>(`/analytics/revenue${rangeQuery}`),
-      apiFetch<TopProduct[]>(
-        `/analytics/top-products${buildQuery({ ...rangeParams, limit: 8 })}`,
-      ),
-      apiFetch<CustomerAnalytics>(`/analytics/customers${rangeQuery}`),
-      apiFetchOrNull<Paginated<OrderListItem>>(
-        `/orders${buildQuery({ perPage: 6, sort: 'placed_desc' })}`,
-      ),
-      apiFetchOrNull<InventoryResponse>(
-        `/inventory${buildQuery({ level: 'OUT_OF_STOCK', perPage: 5 })}`,
-      ),
-      apiFetchOrNull<InventoryResponse>(
-        `/inventory${buildQuery({ level: 'LOW_STOCK', perPage: 5 })}`,
-      ),
-    ]);
+  const [
+    overview,
+    revenue,
+    topProducts,
+    customers,
+    recentOrders,
+    outOfStock,
+    lowStock,
+    goal,
+  ] = await Promise.all([
+    apiFetch<AnalyticsOverview>(`/analytics/overview${rangeQuery}`),
+    apiFetch<RevenueSeries>(`/analytics/revenue${rangeQuery}`),
+    apiFetch<TopProduct[]>(
+      `/analytics/top-products${buildQuery({ ...rangeParams, limit: 8 })}`,
+    ),
+    apiFetch<CustomerAnalytics>(`/analytics/customers${rangeQuery}`),
+    apiFetchOrNull<Paginated<OrderListItem>>(
+      `/orders${buildQuery({ perPage: 6, sort: 'placed_desc' })}`,
+    ),
+    apiFetchOrNull<InventoryResponse>(
+      `/inventory${buildQuery({ level: 'OUT_OF_STOCK', perPage: 5 })}`,
+    ),
+    apiFetchOrNull<InventoryResponse>(
+      `/inventory${buildQuery({ level: 'LOW_STOCK', perPage: 5 })}`,
+    ),
+    // Always the calendar month, never the picker's window: a target is a
+    // month's target, and rebasing it on "7 dias" would print a fiction.
+    apiFetchOrNull<GoalProgressData>('/operations/goal'),
+  ]);
 
   return (
     <>
       <PageHeader title="Visão geral" description={describeRange(range, overview)}>
         <RangePicker range={range} from={from} to={to} />
       </PageHeader>
+
+      {goal ? <GoalProgress progress={goal} /> : null}
 
       <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard

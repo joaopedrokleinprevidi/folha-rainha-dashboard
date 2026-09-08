@@ -1,9 +1,13 @@
 import {
+  mapCoupon,
+  mapCouponType,
   mapCustomer,
   mapFulfillmentStatus,
   mapOrder,
+  mapOrderCoupons,
   mapOrderItem,
   mapOrderStatus,
+  mapPaymentMethodKind,
   mapPaymentStatus,
   mapProduct,
   mapProductStatus,
@@ -17,6 +21,7 @@ import {
   toNuvemshopMoney,
 } from './nuvemshop.mapper';
 import type {
+  NuvemshopCoupon,
   NuvemshopCustomer,
   NuvemshopI18nField,
   NuvemshopOrder,
@@ -652,6 +657,315 @@ describe('mapProduct', () => {
   });
 });
 
+// --- Discounts -------------------------------------------------------------
+
+function couponFixture(overrides: Partial<NuvemshopCoupon> = {}): NuvemshopCoupon {
+  return {
+    id: 3301,
+    code: 'MARIA10',
+    type: 'percentage',
+    value: '10.00',
+    valid: true,
+    used: 12,
+    max_uses: 100,
+    start_date: '2026-01-01T00:00:00Z',
+    end_date: '2026-12-31T23:59:59Z',
+    min_price: '50.00',
+    categories: [11, { id: 22, name: { pt: 'Canecas' } }],
+    includes_shipping: false,
+    first_consumer_purchase: true,
+    combines_with_other_discounts: false,
+    created_at: '2025-12-20T09:00:00Z',
+    updated_at: '2026-08-01T09:00:00Z',
+    ...overrides,
+  };
+}
+
+describe('mapCouponType', () => {
+  it('maps the three documented types', () => {
+    expect(mapCouponType('percentage')).toBe('PERCENTAGE');
+    expect(mapCouponType('absolute')).toBe('ABSOLUTE');
+    expect(mapCouponType('shipping')).toBe('SHIPPING');
+  });
+
+  it('is case and whitespace insensitive', () => {
+    expect(mapCouponType('  Percentage ')).toBe('PERCENTAGE');
+    expect(mapCouponType('ABSOLUTE')).toBe('ABSOLUTE');
+  });
+
+  it('refuses to guess an unrecognised type', () => {
+    // Misreading the type would misprice every commission on the coupon.
+    expect(mapCouponType('buy_x_get_y')).toBe('UNKNOWN');
+    expect(mapCouponType('')).toBe('UNKNOWN');
+    expect(mapCouponType(null)).toBe('UNKNOWN');
+    expect(mapCouponType(undefined)).toBe('UNKNOWN');
+    expect(mapCouponType(7 as never)).toBe('UNKNOWN');
+  });
+});
+
+describe('mapCoupon', () => {
+  it('maps a fully populated percentage coupon', () => {
+    expect(mapCoupon(couponFixture())).toEqual({
+      externalId: '3301',
+      code: 'MARIA10',
+      type: 'PERCENTAGE',
+      // 10 here is ten percent, not ten reais — the type is what says which.
+      value: 10,
+      isValid: true,
+      maxUses: 100,
+      usedCount: 12,
+      startsAt: new Date('2026-01-01T00:00:00Z'),
+      endsAt: new Date('2026-12-31T23:59:59Z'),
+      minPrice: 50,
+      externalCreatedAt: new Date('2025-12-20T09:00:00Z'),
+      externalUpdatedAt: new Date('2026-08-01T09:00:00Z'),
+      metadata: {
+        includesShipping: false,
+        firstConsumerPurchase: true,
+        combinesWithOtherDiscounts: false,
+        categories: ['11', '22'],
+      },
+    });
+  });
+
+  it('maps an absolute coupon, whose value is money', () => {
+    const coupon = mapCoupon(couponFixture({ type: 'absolute', value: '25.50' }));
+    expect(coupon.type).toBe('ABSOLUTE');
+    expect(coupon.value).toBe(25.5);
+  });
+
+  it('maps a free-shipping coupon', () => {
+    const coupon = mapCoupon(
+      couponFixture({ type: 'shipping', value: null, includes_shipping: true }),
+    );
+    expect(coupon.type).toBe('SHIPPING');
+    expect(coupon.value).toBe(0);
+    expect(coupon.metadata).toMatchObject({ includesShipping: true });
+  });
+
+  it('keeps an unknown type instead of falling back to a real one', () => {
+    expect(mapCoupon(couponFixture({ type: 'progressive' })).type).toBe('UNKNOWN');
+  });
+
+  describe('validity', () => {
+    it('is invalid only when the platform explicitly says so', () => {
+      expect(mapCoupon(couponFixture({ valid: false })).isValid).toBe(false);
+    });
+
+    it('assumes valid when the field was trimmed from the payload', () => {
+      // Absent means the platform did not send it, not that the code is dead.
+      expect(mapCoupon(couponFixture({ valid: undefined })).isValid).toBe(true);
+      expect(mapCoupon(couponFixture({ valid: null })).isValid).toBe(true);
+    });
+  });
+
+  describe('counters', () => {
+    it('reads null max_uses as unlimited redemptions', () => {
+      expect(mapCoupon(couponFixture({ max_uses: null })).maxUses).toBeNull();
+    });
+
+    it('accepts the string form of both counters', () => {
+      const coupon = mapCoupon(couponFixture({ used: '12', max_uses: '100' }));
+      expect(coupon.usedCount).toBe(12);
+      expect(coupon.maxUses).toBe(100);
+    });
+
+    it('keeps a never-used coupon at zero rather than null', () => {
+      expect(mapCoupon(couponFixture({ used: 0 })).usedCount).toBe(0);
+    });
+  });
+
+  describe('minimum order value', () => {
+    it('distinguishes "no minimum" from "a minimum of zero"', () => {
+      expect(mapCoupon(couponFixture({ min_price: null })).minPrice).toBeNull();
+      expect(mapCoupon(couponFixture({ min_price: '0.00' })).minPrice).toBe(0);
+    });
+  });
+
+  describe('categories', () => {
+    it('accepts bare ids as well as the whole category objects', () => {
+      expect(mapCoupon(couponFixture({ categories: [11, '22'] })).metadata).toMatchObject({
+        categories: ['11', '22'],
+      });
+    });
+
+    it('leaves the key out entirely when the coupon is storewide', () => {
+      expect(mapCoupon(couponFixture({ categories: [] })).metadata).not.toHaveProperty(
+        'categories',
+      );
+      expect(mapCoupon(couponFixture({ categories: null })).metadata).not.toHaveProperty(
+        'categories',
+      );
+    });
+
+    it('drops an unusable entry instead of emitting a null id', () => {
+      expect(
+        mapCoupon(couponFixture({ categories: [null as never, { id: 22 }] })).metadata,
+      ).toMatchObject({ categories: ['22'] });
+    });
+  });
+
+  it('survives a coupon that is nothing but an id', () => {
+    expect(mapCoupon({ id: 3301 })).toEqual({
+      externalId: '3301',
+      code: '',
+      type: 'UNKNOWN',
+      value: 0,
+      isValid: true,
+      maxUses: null,
+      usedCount: null,
+      startsAt: null,
+      endsAt: null,
+      minPrice: null,
+      externalCreatedAt: null,
+      externalUpdatedAt: null,
+      metadata: {},
+    });
+  });
+
+  it('trims the code, which is what a partner link is matched on', () => {
+    expect(mapCoupon(couponFixture({ code: '  MARIA10  ' })).code).toBe('MARIA10');
+    expect(mapCoupon(couponFixture({ code: '   ' })).code).toBe('');
+  });
+});
+
+// --- Payments --------------------------------------------------------------
+
+describe('mapPaymentMethodKind', () => {
+  it('names the Brazilian methods the fee rules are written against', () => {
+    expect(mapPaymentMethodKind({ method: 'pix' })).toBe('PIX');
+    expect(mapPaymentMethodKind({ method: 'credit_card' })).toBe('CREDIT_CARD');
+    expect(mapPaymentMethodKind({ method: 'credit' })).toBe('CREDIT_CARD');
+    expect(mapPaymentMethodKind({ method: 'debit_card' })).toBe('DEBIT_CARD');
+    expect(mapPaymentMethodKind({ method: 'debit' })).toBe('DEBIT_CARD');
+    expect(mapPaymentMethodKind({ method: 'boleto' })).toBe('BOLETO');
+    expect(mapPaymentMethodKind({ method: 'ticket' })).toBe('BOLETO');
+    expect(mapPaymentMethodKind({ method: 'wallet' })).toBe('WALLET');
+    expect(mapPaymentMethodKind({ method: 'mercadopago_wallet' })).toBe('WALLET');
+    expect(mapPaymentMethodKind({ method: 'pagseguro_wallet' })).toBe('WALLET');
+    expect(mapPaymentMethodKind({ method: 'bank_transfer' })).toBe('BANK_TRANSFER');
+    expect(mapPaymentMethodKind({ method: 'transfer' })).toBe('BANK_TRANSFER');
+    expect(mapPaymentMethodKind({ method: 'cash' })).toBe('CASH');
+    expect(mapPaymentMethodKind({ method: 'money' })).toBe('CASH');
+  });
+
+  it('normalises spacing, case and punctuation', () => {
+    expect(mapPaymentMethodKind({ method: 'Credit Card' })).toBe('CREDIT_CARD');
+    expect(mapPaymentMethodKind({ method: 'CREDIT-CARD' })).toBe('CREDIT_CARD');
+    expect(mapPaymentMethodKind({ method: '  Bank.Transfer  ' })).toBe('BANK_TRANSFER');
+    expect(mapPaymentMethodKind({ method: 'PIX' })).toBe('PIX');
+  });
+
+  it('reads a gateway-prefixed method segment by segment', () => {
+    expect(mapPaymentMethodKind({ method: 'pagseguro_boleto' })).toBe('BOLETO');
+    expect(mapPaymentMethodKind({ method: 'mercado_pago_pix' })).toBe('PIX');
+  });
+
+  it('falls back to the gateway for an order with no payment details', () => {
+    // Manual and offline orders arrive with nothing but a gateway slug.
+    expect(mapPaymentMethodKind(null, 'pix')).toBe('PIX');
+    expect(mapPaymentMethodKind(undefined, 'pagseguro_boleto')).toBe('BOLETO');
+    expect(mapPaymentMethodKind({ method: '   ' }, 'cash')).toBe('CASH');
+  });
+
+  it('prefers the payment details over the gateway', () => {
+    expect(mapPaymentMethodKind({ method: 'pix' }, 'boleto')).toBe('PIX');
+  });
+
+  it('is OTHER for anything it cannot name confidently', () => {
+    // The fee engine matches on this value, so a guess would misprice profit.
+    expect(mapPaymentMethodKind({ method: 'criptomoeda' })).toBe('OTHER');
+    expect(mapPaymentMethodKind(null, 'pagarme')).toBe('OTHER');
+    expect(mapPaymentMethodKind(null, null)).toBe('OTHER');
+    expect(mapPaymentMethodKind(undefined, undefined)).toBe('OTHER');
+    expect(mapPaymentMethodKind({ method: null }, '   ')).toBe('OTHER');
+    expect(mapPaymentMethodKind({ method: 3 as never })).toBe('OTHER');
+  });
+});
+
+describe('mapOrderCoupons', () => {
+  it('is empty when the order carried no coupon list', () => {
+    expect(mapOrderCoupons(undefined, 20)).toEqual([]);
+    expect(mapOrderCoupons(null, 20)).toEqual([]);
+    expect(mapOrderCoupons([], 20)).toEqual([]);
+    expect(mapOrderCoupons('MARIA10' as never, 20)).toEqual([]);
+  });
+
+  it('gives the whole discount to a lone coupon', () => {
+    expect(mapOrderCoupons(['MARIA10'], 20)).toEqual([
+      { code: 'MARIA10', externalId: null, discountAmount: 20 },
+    ]);
+  });
+
+  it('splits evenly between stacked codes', () => {
+    expect(mapOrderCoupons(['MARIA10', 'FRETEGRATIS'], 20)).toEqual([
+      { code: 'MARIA10', externalId: null, discountAmount: 10 },
+      { code: 'FRETEGRATIS', externalId: null, discountAmount: 10 },
+    ]);
+  });
+
+  it('lands the rounding remainder on the first coupon so the parts add up', () => {
+    const coupons = mapOrderCoupons(['A', 'B', 'C'], 20);
+    expect(coupons.map((coupon) => coupon.discountAmount)).toEqual([6.66, 6.67, 6.67]);
+    expect(roundMoney(coupons.reduce((sum, coupon) => sum + coupon.discountAmount, 0))).toBe(
+      20,
+    );
+  });
+
+  it('keeps the platform id when the list carries the coupon objects', () => {
+    expect(mapOrderCoupons([{ id: 3301, code: 'MARIA10' }], 20)).toEqual([
+      { code: 'MARIA10', externalId: '3301', discountAmount: 20 },
+    ]);
+  });
+
+  it('prefers a per-coupon amount the payload happened to carry', () => {
+    expect(
+      mapOrderCoupons(
+        [
+          { id: 3301, code: 'MARIA10', amount: '12.00' },
+          { id: 3302, code: 'FRETEGRATIS', discount: '8.00' },
+        ],
+        20,
+      ),
+    ).toEqual([
+      { code: 'MARIA10', externalId: '3301', discountAmount: 12 },
+      { code: 'FRETEGRATIS', externalId: '3302', discountAmount: 8 },
+    ]);
+  });
+
+  it('falls back to the even split when only some entries carry an amount', () => {
+    // A partial set leaves the rest with no honest way to share what is left.
+    expect(
+      mapOrderCoupons(
+        [{ id: 3301, code: 'MARIA10', amount: '12.00' }, { id: 3302, code: 'FRETEGRATIS' }],
+        20,
+      ),
+    ).toEqual([
+      { code: 'MARIA10', externalId: '3301', discountAmount: 10 },
+      { code: 'FRETEGRATIS', externalId: '3302', discountAmount: 10 },
+    ]);
+  });
+
+  it('keeps an object entry that has an id but no code', () => {
+    expect(mapOrderCoupons([{ id: 3301 }], 20)).toEqual([
+      { code: '', externalId: '3301', discountAmount: 20 },
+    ]);
+  });
+
+  it('drops entries that identify nothing, and shares among what is left', () => {
+    expect(mapOrderCoupons(['  ', null as never, {}, 'MARIA10'], 20)).toEqual([
+      { code: 'MARIA10', externalId: null, discountAmount: 20 },
+    ]);
+  });
+
+  it('records zero for every coupon when the order recorded no coupon discount', () => {
+    expect(mapOrderCoupons(['MARIA10', 'FRETEGRATIS'], 0)).toEqual([
+      { code: 'MARIA10', externalId: null, discountAmount: 0 },
+      { code: 'FRETEGRATIS', externalId: null, discountAmount: 0 },
+    ]);
+  });
+});
+
 // --- Orders ----------------------------------------------------------------
 
 function orderFixture(overrides: Partial<NuvemshopOrder> = {}): NuvemshopOrder {
@@ -930,6 +1244,138 @@ describe('mapOrder', () => {
     });
     expect(order.items).toHaveLength(1);
     expect(order.items[0].name).toBe('Caneca');
+  });
+
+  describe('payment fingerprint', () => {
+    it('carries the brand and instalment count the fee rules match on', () => {
+      const order = mapOrder(orderFixture());
+      expect(order.paymentMethodKind).toBe('CREDIT_CARD');
+      expect(order.cardBrand).toBe('visa');
+      expect(order.installments).toBe(3);
+    });
+
+    it('leaves brand and instalments null when the payment was not a card', () => {
+      const order = mapOrder(
+        orderFixture({ payment_details: { method: 'pix' }, gateway: 'mercadopago' }),
+      );
+      expect(order.paymentMethodKind).toBe('PIX');
+      expect(order.cardBrand).toBeNull();
+      expect(order.installments).toBeNull();
+    });
+
+    it('reads the machine slug rather than the merchant-facing gateway name', () => {
+      const order = mapOrder(
+        orderFixture({
+          payment_details: null,
+          gateway: 'pagseguro_boleto',
+          gateway_name: 'Boleto Bancário',
+        }),
+      );
+      expect(order.paymentMethodKind).toBe('BOLETO');
+      expect(order.paymentMethod).toBeNull();
+    });
+
+    it('is OTHER when the slug names only the acquirer', () => {
+      const order = mapOrder(
+        orderFixture({ payment_details: null, gateway: 'pagarme', gateway_name: 'Pagar.me' }),
+      );
+      expect(order.paymentMethodKind).toBe('OTHER');
+    });
+
+    it('has no payment fingerprint at all on an order that is nothing but an id', () => {
+      const order = mapOrder({ id: 1 });
+      expect(order.paymentMethodKind).toBe('OTHER');
+      expect(order.paymentMethod).toBeNull();
+      expect(order.cardBrand).toBeNull();
+      expect(order.installments).toBeNull();
+      expect(order.gateway).toBeNull();
+    });
+  });
+
+  describe('discounts', () => {
+    it('splits the coupon and gateway shares out of the total discount', () => {
+      const order = mapOrder(
+        orderFixture({
+          discount: '25.00',
+          discount_coupon: '20.00',
+          discount_gateway: '5.00',
+        }),
+      );
+      expect(order.discount).toBe(25);
+      expect(order.discountCoupon).toBe(20);
+      expect(order.discountGateway).toBe(5);
+    });
+
+    it('never infers a coupon share from the order total', () => {
+      // A guessed base would pay a partner a commission they never earned.
+      const order = mapOrder(orderFixture({ discount: '20.00' }));
+      expect(order.discount).toBe(20);
+      expect(order.discountCoupon).toBe(0);
+      expect(order.discountGateway).toBe(0);
+      expect(order.coupons).toEqual([]);
+    });
+
+    it('keeps the automatic promotion apart from the coupon share', () => {
+      // Nobody typed a code for a storewide sale, so it earns nobody anything.
+      const order = mapOrder(
+        orderFixture({
+          discount: '30.00',
+          discount_coupon: '20.00',
+          promotional_discount: { total_discount_amount: '10.00' },
+        }),
+      );
+      expect(order.discountCoupon).toBe(20);
+      expect(order.metadata).toMatchObject({ promotionalDiscount: 10 });
+    });
+  });
+
+  describe('coupons', () => {
+    it('is empty when no code was used', () => {
+      expect(mapOrder(orderFixture()).coupons).toEqual([]);
+      expect(mapOrder(orderFixture({ coupon: [] })).coupons).toEqual([]);
+    });
+
+    it('accepts the list-of-strings form', () => {
+      const order = mapOrder(
+        orderFixture({ coupon: ['MARIA10'], discount_coupon: '20.00' }),
+      );
+      expect(order.coupons).toEqual([
+        { code: 'MARIA10', externalId: null, discountAmount: 20 },
+      ]);
+    });
+
+    it('accepts the list-of-objects form and keeps the platform id', () => {
+      const order = mapOrder(
+        orderFixture({
+          coupon: [{ id: 3301, code: 'MARIA10', type: 'percentage' }],
+          discount_coupon: '20.00',
+        }),
+      );
+      expect(order.coupons).toEqual([
+        { code: 'MARIA10', externalId: '3301', discountAmount: 20 },
+      ]);
+    });
+
+    it('splits the recorded coupon discount between stacked codes', () => {
+      const order = mapOrder(
+        orderFixture({
+          coupon: [{ id: 3301, code: 'MARIA10' }, 'FRETEGRATIS'],
+          discount_coupon: '20.00',
+        }),
+      );
+      expect(order.coupons).toEqual([
+        { code: 'MARIA10', externalId: '3301', discountAmount: 10 },
+        { code: 'FRETEGRATIS', externalId: null, discountAmount: 10 },
+      ]);
+    });
+
+    it('keeps the shares adding back up to discountCoupon', () => {
+      const order = mapOrder(
+        orderFixture({ coupon: ['A', 'B', 'C'], discount_coupon: '20.00' }),
+      );
+      const total = order.coupons.reduce((sum, coupon) => sum + coupon.discountAmount, 0);
+      expect(roundMoney(total)).toBe(order.discountCoupon);
+    });
   });
 });
 

@@ -1582,6 +1582,180 @@ async function persistPartnersAndCommissions(
   };
 }
 
+/**
+ * Sales the owner made off the storefront — Instagram DMs, WhatsApp, in person.
+ *
+ * They exist in the demo because the whole point of the manual-entry screen is
+ * invisible until you see one: the platform's own reports cannot show these, and
+ * they still have to move stock, count as revenue and carry their own fees.
+ * A couple are marked on-demand (printed for that customer, so the shelf was
+ * never touched) and a couple carry an unexpected cost.
+ */
+async function persistManualSales(
+  storeId: string,
+  variantIdByExternalId: Map<string, string>,
+  products: readonly BuiltProduct[],
+): Promise<{ orders: number; onDemand: number; adjustments: number; revenue: number }> {
+  const sellable = products
+    .filter((product) => product.entry.status === 'ACTIVE')
+    .flatMap((product) =>
+      product.variants.map((variant) => ({ product, variant })),
+    )
+    .filter(({ variant }) => variantIdByExternalId.has(variant.externalId));
+
+  if (sellable.length === 0) {
+    return { orders: 0, onDemand: 0, adjustments: 0, revenue: 0 };
+  }
+
+  const highest = await prisma.order.aggregate({
+    where: { storeId },
+    _max: { number: true },
+  });
+  let nextNumber = (highest._max.number ?? 999) + 1;
+
+  const buyers = [
+    ['Larissa Prado', 'INSTAGRAM', '(11) 98765-1122'],
+    ['Marcos Vinícius Rocha', 'WHATSAPP', '(21) 99881-3344'],
+    ['Tainá Oliveira', 'INSTAGRAM', '(31) 98444-2211'],
+    ['Renato Duarte', 'IN_PERSON', '(11) 97733-5566'],
+    ['Bianca Nogueira', 'INSTAGRAM', '(41) 99622-7788'],
+    ['Sérgio Almeida', 'WHATSAPP', '(71) 98511-9900'],
+    ['Camila Ferraz', 'INSTAGRAM', '(11) 99400-1234'],
+    ['Douglas Menezes', 'IN_PERSON', '(31) 98366-4321'],
+    ['Priscila Tavares', 'WHATSAPP', '(21) 97255-8765'],
+    ['Anderson Lopes', 'INSTAGRAM', '(51) 99144-6543'],
+    ['Juliana Peixoto', 'INSTAGRAM', '(11) 98033-2468'],
+    ['Fábio Cardoso', 'WHATSAPP', '(85) 99922-1357'],
+  ] as const;
+
+  let created = 0;
+  let onDemandCount = 0;
+  let adjustmentCount = 0;
+  let revenueCents = 0;
+
+  for (const [index, [name, channel, phone]] of buyers.entries()) {
+    // Deterministic, like everything else in this file.
+    const pickIndex = (index * 37 + 11) % sellable.length;
+    const { product, variant } = sellable[pickIndex];
+    const variantId = variantIdByExternalId.get(variant.externalId);
+    if (!variantId) continue;
+
+    const quantity = (index % 3) + 1;
+    const unitCents = variant.priceCents;
+    const subtotalCents = unitCents * quantity;
+    // Every third sale is produced to order, so the shelf is untouched.
+    const isOnDemand = index % 3 === 2;
+    const discountCents = index % 4 === 0 ? Math.round(subtotalCents * 0.05) : 0;
+    const shippingCents = channel === 'IN_PERSON' ? 0 : 1690;
+    const totalCents = subtotalCents - discountCents + shippingCents;
+    const placedAt = daysAgo(index * 2 + 1);
+
+    const customer = await prisma.customer.create({
+      data: {
+        storeId,
+        externalId: `manual-customer-${index + 1}`,
+        name,
+        phone,
+        externalCreatedAt: placedAt,
+      },
+    });
+
+    const paymentMethodKind = index % 2 === 0 ? 'PIX' : 'CREDIT_CARD';
+
+    const order = await prisma.order.create({
+      data: {
+        storeId,
+        externalId: `manual-demo-${index + 1}`,
+        number: nextNumber,
+        customerId: customer.id,
+        contactName: name,
+        contactPhone: phone,
+        status: 'CLOSED',
+        paymentStatus: 'PAID',
+        fulfillmentStatus: 'DELIVERED',
+        subtotal: decimal(subtotalCents),
+        discount: decimal(discountCents),
+        shipping: decimal(shippingCents),
+        tax: '0.00',
+        total: decimal(totalCents),
+        currency: 'BRL',
+        paymentMethodKind,
+        cardBrand: paymentMethodKind === 'CREDIT_CARD' ? 'Visa' : null,
+        installments: paymentMethodKind === 'CREDIT_CARD' ? 1 : null,
+        source: 'MANUAL',
+        channel,
+        isOnDemand,
+        notes:
+          channel === 'IN_PERSON'
+            ? 'Venda presencial na feira.'
+            : `Pedido fechado pelo ${channel === 'INSTAGRAM' ? 'direct do Instagram' : 'WhatsApp'}.`,
+        placedAt,
+        paidAt: placedAt,
+        closedAt: placedAt,
+        items: {
+          create: {
+            variantId,
+            externalProductId: product.externalId,
+            externalVariantId: variant.externalId,
+            name: product.entry.name,
+            variantName: variant.name,
+            sku: variant.sku,
+            imageUrl: product.entry.imageUrl,
+            unitPrice: decimal(unitCents),
+            quantity,
+            total: decimal(subtotalCents),
+          },
+        },
+      },
+    });
+
+    nextNumber += 1;
+    created += 1;
+    revenueCents += totalCents;
+    if (isOnDemand) onDemandCount += 1;
+
+    // A produced-to-order sale never touched the shelf, so stock is left alone.
+    if (!isOnDemand) {
+      await prisma.productVariant.updateMany({
+        // The guard matters: stock can never go negative, and the database
+        // would reject the write rather than let it.
+        where: { id: variantId, stockManaged: true, stock: { gte: quantity } },
+        data: { stock: { decrement: quantity } },
+      });
+    }
+
+    // Two sales cost more than expected — exactly what adjustments are for.
+    if (index === 1 || index === 6) {
+      await prisma.orderAdjustment.create({
+        data: {
+          orderId: order.id,
+          productId: variantIdByExternalId.has(variant.externalId)
+            ? (await prisma.productVariant.findUnique({
+                where: { id: variantId },
+                select: { productId: true },
+              }))?.productId ?? null
+            : null,
+          variantId,
+          kind: 'EXTRA_COST',
+          description:
+            index === 1
+              ? 'Reimpressão: a estampa saiu descentralizada'
+              : 'Frete extra: cliente pediu envio expresso depois de fechado',
+          amount: index === 1 ? '18.00' : '24.50',
+        },
+      });
+      adjustmentCount += 1;
+    }
+  }
+
+  return {
+    orders: created,
+    onDemand: onDemandCount,
+    adjustments: adjustmentCount,
+    revenue: revenueCents / 100,
+  };
+}
+
 /** "YYYY-MM" of a date in the store's timezone — the commission payout bucket. */
 function periodKey(date: Date, offsetHours: number): string {
   const shifted = new Date(date.getTime() + offsetHours * HOUR_MS);
@@ -1760,6 +1934,7 @@ function report(
   orders: readonly BuiltOrder[],
   itemCount: number,
   affiliate: { partners: number; coupons: number; commissions: number; owed: number },
+  manual: { orders: number; onDemand: number; adjustments: number; revenue: number },
 ): void {
   const variants = products.flatMap((product) => product.variants);
   const revenueOrders = orders.filter((order) => order.countsAsRevenue);
@@ -1824,6 +1999,10 @@ function report(
   line('Comissão a pagar', brl.format(affiliate.owed));
   line('Regras de taxa', `${DEMO_FEE_RULES.length} (estimativas, confirmar com o adquirente)`);
   console.log('  ' + '-'.repeat(58));
+  line('Lançamentos manuais', `${manual.orders} (${manual.onDemand} sob demanda)`);
+  line('Faturamento fora do site', brl.format(manual.revenue));
+  line('Ajustes de custo lançados', `${manual.adjustments}`);
+  console.log('  ' + '-'.repeat(58));
   line(
     'Pedidos de clientes recorrentes',
     `${repeatOrders} (${percent(repeatOrders, orders.length)})`,
@@ -1863,8 +2042,9 @@ async function main(): Promise<void> {
     variantIdByExternalId,
   );
   const affiliate = await persistPartnersAndCommissions(store.id, -3, orders);
+  const manual = await persistManualSales(store.id, variantIdByExternalId, products);
 
-  report(products, customers, orders, itemCount, affiliate);
+  report(products, customers, orders, itemCount, affiliate, manual);
   console.log(`  Concluído em ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
   console.log('');
 }

@@ -1,0 +1,156 @@
+import type { Metadata } from 'next';
+import Link from 'next/link';
+import { ArrowLeft, TriangleAlert } from 'lucide-react';
+
+import { CostEditor } from '@/components/pricing/cost-editor';
+import {
+  readPageParam,
+  singleParam,
+  type SearchParams,
+} from '@/components/pricing/pricing-options';
+import { EmptyState } from '@/components/shared/empty-state';
+import { PageHeader } from '@/components/shared/page-header';
+import { Button } from '@/components/ui/button';
+import { ApiRequestError, apiFetch, buildQuery } from '@/lib/api';
+import { formatNumber } from '@/lib/format';
+import type { CostsResponse } from '@/types/api';
+
+export const metadata: Metadata = {
+  title: 'Custos dos produtos',
+  description:
+    'Cadastro em lote do custo de cada variação — sem ele não existe lucro, só faturamento.',
+};
+
+/**
+ * A full page of rows, on purpose: the operator is here to type three hundred
+ * costs, and every page break is an interruption. It is also under the API's
+ * per-request cap, so one screenful is always one PATCH.
+ */
+const PER_PAGE = 100;
+
+export default async function PricingCostsPage({
+  searchParams,
+}: {
+  searchParams: Promise<SearchParams>;
+}) {
+  const params = await searchParams;
+  const search = singleParam(params, 'search') ?? '';
+  const missingParam = singleParam(params, 'missing');
+
+  // The work list is the default view: what is missing is what needs typing.
+  const missing = missingParam !== 'false' && missingParam !== '0';
+
+  const query = buildQuery({
+    page: readPageParam(params),
+    perPage: PER_PAGE,
+    search: search || undefined,
+    missing: missing ? 'true' : undefined,
+  });
+
+  let data: CostsResponse | null = null;
+  let errorMessage: string | null = null;
+
+  try {
+    data = await apiFetch<CostsResponse>(`/pricing/costs${query}`);
+  } catch (error) {
+    // Anything that is not an API error — a redirect to /login above all — has
+    // to keep bubbling.
+    if (!(error instanceof ApiRequestError)) throw error;
+    errorMessage = error.body?.message ?? 'Não foi possível carregar os custos.';
+  }
+
+  const summary = data?.summary;
+  const covered =
+    summary && summary.total > 0 ? Math.round((summary.withCost / summary.total) * 100) : 0;
+
+  return (
+    <div>
+      <PageHeader
+        title="Custos dos produtos"
+        description="Sem custo cadastrado o CMV entra como zero e o lucro fica superestimado. Preencha, salve tudo de uma vez e volte ao painel."
+      >
+        <Button asChild variant="outline" size="sm">
+          <Link href="/pricing">
+            <ArrowLeft aria-hidden />
+            Voltar ao lucro
+          </Link>
+        </Button>
+      </PageHeader>
+
+      {summary ? (
+        <div className="mb-6 rounded-xl border bg-card p-4 shadow-xs">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <p className="text-sm text-foreground">
+              <span className="tabular font-display text-xl">
+                {formatNumber(summary.withCost)}
+              </span>{' '}
+              <span className="text-muted-foreground">
+                de {formatNumber(summary.total)}{' '}
+                {summary.total === 1 ? 'variação com custo' : 'variações com custo'}
+              </span>
+            </p>
+            <p className="tabular text-sm text-muted-foreground">
+              {summary.withoutCost === 0
+                ? 'Tudo cadastrado'
+                : `${formatNumber(summary.withoutCost)} ${
+                    summary.withoutCost === 1 ? 'falta' : 'faltam'
+                  }`}
+            </p>
+          </div>
+          <div
+            className="mt-3 h-2 w-full overflow-hidden rounded-full bg-muted"
+            role="progressbar"
+            aria-valuenow={covered}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Variações com custo cadastrado"
+          >
+            <div
+              className="h-full rounded-full bg-primary transition-[width]"
+              style={{ width: `${covered}%` }}
+            />
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">
+            Cada página traz as mais vendidas nos últimos 90 dias primeiro — é por onde o
+            lucro mais muda.
+          </p>
+        </div>
+      ) : null}
+
+      {errorMessage || !data ? (
+        <EmptyState
+          icon={<TriangleAlert />}
+          title="Não foi possível carregar os custos"
+          description={errorMessage ?? 'Tente novamente em alguns instantes.'}
+          action={
+            <Button asChild variant="outline">
+              <Link href="/pricing/costs">Tentar novamente</Link>
+            </Button>
+          }
+        />
+      ) : (
+        <CostEditor data={sortByDemand(data)} search={search} missing={missing} />
+      )}
+    </div>
+  );
+}
+
+/**
+ * Highest impact first.
+ *
+ * `GET /pricing/costs` orders by product name and paginates in SQL, and it has
+ * no sort parameter to ask for anything else, so this reorders the page in
+ * hand — within a page, never across them. With the default "somente sem
+ * custo" filter a store's whole work list usually fits in one page, which is
+ * exactly when the ordering matters most.
+ */
+function sortByDemand(data: CostsResponse): CostsResponse {
+  const items = [...data.items].sort(
+    (a, b) =>
+      b.unitsSold90d - a.unitsSold90d ||
+      a.productName.localeCompare(b.productName, 'pt-BR') ||
+      (a.variantName ?? '').localeCompare(b.variantName ?? '', 'pt-BR'),
+  );
+
+  return { ...data, items };
+}

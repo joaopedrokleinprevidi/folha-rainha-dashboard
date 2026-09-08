@@ -84,7 +84,9 @@ function StoreCard({ store }: { store: StoreSummary | null }) {
           <div className="min-w-0 space-y-1.5">
             <CardTitle>Loja</CardTitle>
             <CardDescription>
-              Nome, domínio e moeda vêm da plataforma e são atualizados a cada sincronização.
+              Nome, domínio e moeda vêm da plataforma e são atualizados a cada sincronização. As
+              preferências abaixo são só suas: mudam como o painel lê os mesmos dados, nunca os
+              dados.
             </CardDescription>
           </div>
           {store.isDemo ? <Badge variant="warning">Dados de demonstração</Badge> : null}

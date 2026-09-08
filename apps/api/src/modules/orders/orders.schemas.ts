@@ -11,6 +11,12 @@ import {
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_SIZE,
 } from '../../domain/ecommerce/types/pagination';
+import type { PaymentMethodKind } from '../../domain/pricing/profit';
+import type {
+  OrderAdjustmentDto,
+  OrderChannel,
+  OrderSource,
+} from '../sales/sales.schemas';
 
 // --- Query parsing ---------------------------------------------------------
 
@@ -119,6 +125,10 @@ export interface OrderListItem {
   currency: string;
   itemCount: number;
   placedAt: string;
+  /** PLATFORM rows belong to the sync; MANUAL rows were typed in here. */
+  source: OrderSource;
+  /** Where the sale actually happened. Null on anything synced. */
+  channel: OrderChannel | null;
 }
 
 export interface OrderItemDto {
@@ -152,4 +162,17 @@ export interface OrderDetail extends OrderListItem {
   items: OrderItemDto[];
   /** True when this order counts toward revenue metrics. */
   countsAsRevenue: boolean;
+  /** Normalised method — what a PaymentFeeRule is actually matched on. */
+  paymentMethodKind: PaymentMethodKind;
+  cardBrand: string | null;
+  installments: number | null;
+  /** Replaces the fee rules for this order alone. Null means "use the rules". */
+  feeOverride: number | null;
+  /** Produced for this order, so it never consumed shelf stock. */
+  isOnDemand: boolean;
+  notes: string | null;
+  /** Money lines the platform knows nothing about. */
+  adjustments: OrderAdjustmentDto[];
+  /** Their net effect on profit: positive costs money, negative adds it. */
+  adjustmentsTotal: number;
 }

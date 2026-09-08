@@ -6,12 +6,19 @@ import { usePathname } from 'next/navigation';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import {
   Boxes,
+  Calculator,
+  ClipboardList,
+  Handshake,
+  Hourglass,
   LayoutDashboard,
   type LucideIcon,
   Menu,
   Package,
+  PackagePlus,
+  ReceiptText,
   Settings,
   ShoppingBag,
+  UserMinus,
   Users,
   X,
 } from 'lucide-react';
@@ -34,12 +41,54 @@ interface NavItem {
   icon: LucideIcon;
 }
 
-const PRIMARY_NAV: NavItem[] = [
-  { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { href: '/products', label: 'Produtos', icon: Package },
-  { href: '/orders', label: 'Pedidos', icon: ShoppingBag },
-  { href: '/customers', label: 'Clientes', icon: Users },
-  { href: '/inventory', label: 'Estoque', icon: Boxes },
+interface NavSection {
+  label: string;
+  items: NavItem[];
+}
+
+/**
+ * The rail, grouped.
+ *
+ * A flat list stopped working at eleven destinations: the eye has to scan the
+ * whole thing to find one screen. The sections are the store's own mental
+ * model — what sold, what is on the shelf, what it earned, what ships today —
+ * so a screen is found by asking "which part of the day is this?" rather than
+ * by reading every label.
+ */
+const NAV_SECTIONS: NavSection[] = [
+  {
+    label: 'Visão geral',
+    items: [{ href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard }],
+  },
+  {
+    label: 'Vendas',
+    items: [
+      { href: '/orders', label: 'Pedidos', icon: ShoppingBag },
+      { href: '/sales', label: 'Lançamentos', icon: ReceiptText },
+      { href: '/customers', label: 'Clientes', icon: Users },
+      { href: '/lapsed-customers', label: 'Clientes que sumiram', icon: UserMinus },
+    ],
+  },
+  {
+    label: 'Catálogo',
+    items: [
+      { href: '/products', label: 'Produtos', icon: Package },
+      { href: '/inventory', label: 'Estoque', icon: Boxes },
+      { href: '/restock', label: 'Reposição', icon: PackagePlus },
+      { href: '/dead-stock', label: 'Estoque parado', icon: Hourglass },
+    ],
+  },
+  {
+    label: 'Dinheiro',
+    items: [
+      { href: '/pricing', label: 'Precificação', icon: Calculator },
+      { href: '/partners', label: 'Parceiros', icon: Handshake },
+    ],
+  },
+  {
+    label: 'Operação',
+    items: [{ href: '/picking', label: 'Separação', icon: ClipboardList }],
+  },
 ];
 
 const SECONDARY_NAV: NavItem[] = [
@@ -102,14 +151,25 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <SidebarBrand />
+      {/* `min-h-0` plus `overflow-y-auto` is what lets eleven destinations and a
+          short viewport coexist: the nav scrolls, the brand and the footer do
+          not move. */}
       <nav
-        className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-3 pb-4"
+        className="scrollbar-thin flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-3 pb-4"
         aria-label="Navegação principal"
       >
-        {PRIMARY_NAV.map((item) => (
-          <NavLink key={item.href} item={item} onNavigate={onNavigate} />
+        {NAV_SECTIONS.map((section) => (
+          <section key={section.label} aria-label={section.label} className="space-y-1">
+            <p className="px-3 pb-0.5 text-[10px] font-medium tracking-[0.14em] text-sidebar-muted/80 uppercase">
+              {section.label}
+            </p>
+            {section.items.map((item) => (
+              <NavLink key={item.href} item={item} onNavigate={onNavigate} />
+            ))}
+          </section>
         ))}
-        <div className="mt-auto space-y-1 pt-6">
+
+        <div className="mt-auto space-y-1 pt-4">
           {SECONDARY_NAV.map((item) => (
             <NavLink key={item.href} item={item} onNavigate={onNavigate} />
           ))}

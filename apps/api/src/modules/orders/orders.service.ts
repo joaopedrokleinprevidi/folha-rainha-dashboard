@@ -6,7 +6,13 @@ import {
   normalizePageRequest,
   type Page,
 } from '../../domain/ecommerce/types/pagination';
+import { netAdjustments } from '../../domain/pricing/profit';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
+import {
+  ADJUSTMENT_ORDER_BY,
+  orderAdjustmentSelect,
+  toOrderAdjustmentDto,
+} from '../sales/sales.schemas';
 import { StoreScopeService } from '../stores/store-scope.service';
 import type {
   ListOrdersQuery,
@@ -32,6 +38,8 @@ export const orderListSelect = {
   total: true,
   currency: true,
   placedAt: true,
+  source: true,
+  channel: true,
   customer: { select: { name: true } },
   items: { select: { quantity: true } },
 } satisfies Prisma.OrderSelect;
@@ -40,7 +48,12 @@ export type OrderListRow = Prisma.OrderGetPayload<{
   select: typeof orderListSelect;
 }>;
 
-const orderDetailSelect = {
+/**
+ * Exported because a manual sale is answered with the very same shape: the
+ * whole point of typing one in is that from here on it is indistinguishable
+ * from a synced order, so it must never be described by a second DTO.
+ */
+export const orderDetailSelect = {
   ...orderListSelect,
   contactPhone: true,
   subtotal: true,
@@ -49,6 +62,12 @@ const orderDetailSelect = {
   tax: true,
   gateway: true,
   paymentMethod: true,
+  paymentMethodKind: true,
+  cardBrand: true,
+  installments: true,
+  feeOverride: true,
+  isOnDemand: true,
+  notes: true,
   shippingMethod: true,
   shippingCity: true,
   shippingState: true,
@@ -70,9 +89,15 @@ const orderDetailSelect = {
     },
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
   },
+  adjustments: {
+    select: orderAdjustmentSelect,
+    orderBy: ADJUSTMENT_ORDER_BY,
+  },
 } satisfies Prisma.OrderSelect;
 
-type OrderDetailRow = Prisma.OrderGetPayload<{ select: typeof orderDetailSelect }>;
+export type OrderDetailRow = Prisma.OrderGetPayload<{
+  select: typeof orderDetailSelect;
+}>;
 
 const ORDER_SORT_CLAUSES: Record<
   OrderSort,
@@ -106,6 +131,62 @@ export function toOrderListItem(order: OrderListRow): OrderListItem {
     currency: order.currency,
     itemCount: order.items.reduce((units, item) => units + item.quantity, 0),
     placedAt: order.placedAt.toISOString(),
+    source: order.source,
+    channel: order.channel,
+  };
+}
+
+/**
+ * The detail shape, as a plain function for the same reason as the list one:
+ * the sales module answers with it after creating or editing a manual sale,
+ * and neither module should have to inject the other's provider to do so.
+ */
+export function toOrderDetail(order: OrderDetailRow): OrderDetail {
+  const adjustments = order.adjustments.map(toOrderAdjustmentDto);
+
+  return {
+    ...toOrderListItem(order),
+    contactName: order.contactName,
+    contactPhone: order.contactPhone,
+    subtotal: Number(order.subtotal),
+    discount: Number(order.discount),
+    shipping: Number(order.shipping),
+    tax: Number(order.tax),
+    gateway: order.gateway,
+    paymentMethod: order.paymentMethod,
+    paymentMethodKind: order.paymentMethodKind,
+    cardBrand: order.cardBrand,
+    installments: order.installments,
+    feeOverride: order.feeOverride === null ? null : Number(order.feeOverride),
+    isOnDemand: order.isOnDemand,
+    notes: order.notes,
+    shippingMethod: order.shippingMethod,
+    shippingCity: order.shippingCity,
+    shippingState: order.shippingState,
+    shippingZip: order.shippingZip,
+    trackingNumber: order.trackingNumber,
+    paidAt: order.paidAt?.toISOString() ?? null,
+    cancelledAt: order.cancelledAt?.toISOString() ?? null,
+    items: order.items.map(
+      (item): OrderItemDto => ({
+        id: item.id,
+        productId: item.productId,
+        name: item.name,
+        variantName: item.variantName,
+        sku: item.sku,
+        imageUrl: item.imageUrl,
+        unitPrice: Number(item.unitPrice),
+        quantity: item.quantity,
+        total: Number(item.total),
+      }),
+    ),
+    countsAsRevenue: isRevenueOrder({
+      status: order.status,
+      paymentStatus: order.paymentStatus,
+    }),
+    adjustments,
+    // The sign convention lives in the profit engine and nowhere else.
+    adjustmentsTotal: netAdjustments(adjustments),
   };
 }
 
@@ -149,45 +230,7 @@ export class OrdersService {
     });
     if (!order) throw new NotFoundException('Pedido não encontrado.');
 
-    return this.toOrderDetail(order);
-  }
-
-  private toOrderDetail(order: OrderDetailRow): OrderDetail {
-    return {
-      ...toOrderListItem(order),
-      contactName: order.contactName,
-      contactPhone: order.contactPhone,
-      subtotal: Number(order.subtotal),
-      discount: Number(order.discount),
-      shipping: Number(order.shipping),
-      tax: Number(order.tax),
-      gateway: order.gateway,
-      paymentMethod: order.paymentMethod,
-      shippingMethod: order.shippingMethod,
-      shippingCity: order.shippingCity,
-      shippingState: order.shippingState,
-      shippingZip: order.shippingZip,
-      trackingNumber: order.trackingNumber,
-      paidAt: order.paidAt?.toISOString() ?? null,
-      cancelledAt: order.cancelledAt?.toISOString() ?? null,
-      items: order.items.map(
-        (item): OrderItemDto => ({
-          id: item.id,
-          productId: item.productId,
-          name: item.name,
-          variantName: item.variantName,
-          sku: item.sku,
-          imageUrl: item.imageUrl,
-          unitPrice: Number(item.unitPrice),
-          quantity: item.quantity,
-          total: Number(item.total),
-        }),
-      ),
-      countsAsRevenue: isRevenueOrder({
-        status: order.status,
-        paymentStatus: order.paymentStatus,
-      }),
-    };
+    return toOrderDetail(order);
   }
 
   private buildWhere(

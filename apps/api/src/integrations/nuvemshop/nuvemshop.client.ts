@@ -13,6 +13,7 @@ import {
   TOTAL_COUNT_HEADER,
 } from './nuvemshop.constants';
 import {
+  NuvemshopCoupon,
   NuvemshopCustomer,
   NuvemshopListParams,
   NuvemshopOrder,
@@ -188,6 +189,18 @@ export class NuvemshopClient {
 
   async getCustomer(id: string): Promise<NuvemshopCustomer | null> {
     return this.getOrNull<NuvemshopCustomer>(`/customers/${encodeURIComponent(id)}`);
+  }
+
+  // --- Coupons -------------------------------------------------------------
+
+  async listCoupons(
+    params: NuvemshopListParams = {},
+  ): Promise<NuvemshopListResult<NuvemshopCoupon>> {
+    return this.requestList<NuvemshopCoupon>('/coupons', params);
+  }
+
+  async getCoupon(id: string): Promise<NuvemshopCoupon | null> {
+    return this.getOrNull<NuvemshopCoupon>(`/coupons/${encodeURIComponent(id)}`);
   }
 
   // --- Webhooks ------------------------------------------------------------

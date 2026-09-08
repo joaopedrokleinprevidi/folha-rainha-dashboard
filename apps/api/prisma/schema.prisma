@@ -136,6 +136,36 @@ enum CommissionStatus {
   CANCELLED
 }
 
+/// Where an order came from. PLATFORM rows are owned by the sync and must never
+/// be edited by hand; MANUAL rows are ours and the sync never touches them.
+enum OrderSource {
+  PLATFORM
+  MANUAL
+}
+
+/// The sales channel. Lets the owner see what Instagram actually brings in
+/// versus the storefront, which is invisible to any platform's own reports.
+enum OrderChannel {
+  ONLINE_STORE
+  INSTAGRAM
+  WHATSAPP
+  IN_PERSON
+  MARKETPLACE
+  OTHER
+}
+
+/// A per-order money line the platform knows nothing about.
+enum AdjustmentKind {
+  /// An unexpected cost that ate into this sale's profit.
+  EXTRA_COST
+  /// A fee beyond what the payment rules predict.
+  EXTRA_FEE
+  /// Money given back or knocked off after the fact.
+  EXTRA_DISCOUNT
+  /// Something that ADDS to profit (a reimbursement, a recovered charge).
+  EXTRA_INCOME
+}
+
 // --- Identity --------------------------------------------------------------
 
 model User {
@@ -277,8 +307,9 @@ model Product {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  variants   ProductVariant[]
-  orderItems OrderItem[]
+  variants    ProductVariant[]
+  orderItems  OrderItem[]
+  adjustments OrderAdjustment[]
 
   @@unique([storeId, externalId])
   @@index([storeId, status])
@@ -320,7 +351,8 @@ model ProductVariant {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  orderItems OrderItem[]
+  orderItems  OrderItem[]
+  adjustments OrderAdjustment[]
 
   @@unique([productId, externalId])
   @@index([sku])
@@ -409,6 +441,20 @@ model Order {
   paymentMethodKind PaymentMethodKind @default(OTHER)
   cardBrand         String?
   installments      Int?
+
+  /// Overrides the fee rules for THIS order only, for a one-off arrangement
+  /// the standard rates do not describe. Null means "use the rules".
+  feeOverride Decimal? @db.Decimal(12, 2)
+
+  source  OrderSource   @default(PLATFORM)
+  channel OrderChannel?
+
+  /// Produced for this order, so it never touched the shelf. Stock is left
+  /// alone — the classic "printed the shirts after the customer asked".
+  isOnDemand Boolean @default(false)
+
+  /// Free-form note for a manual entry: who bought, how it was arranged.
+  notes String? @db.Text
   shippingMethod  String?
   shippingCity    String?
   shippingState   String?
@@ -434,6 +480,7 @@ model Order {
   items       OrderItem[]
   coupons     OrderCoupon[]
   commissions CommissionEntry[]
+  adjustments OrderAdjustment[]
 
   @@unique([storeId, externalId])
   @@index([storeId, placedAt])
@@ -476,6 +523,42 @@ model OrderItem {
   @@index([orderId])
   @@index([productId])
   @@map("order_items")
+}
+
+/**
+ * A money line attached to one order that no storefront reports.
+ *
+ * The reason this exists: a sale sometimes costs more than the model predicts —
+ * a reprint, a courier that charged extra, a package that had to be sent twice.
+ * Without somewhere to record it, that money silently disappears from the
+ * profit figure and the owner never learns which products keep doing it.
+ *
+ * `amount` is ALWAYS positive; `kind` decides which way it moves the profit.
+ * Linking a `productId` is what makes "this shirt keeps eating R$ 20 in
+ * unexpected costs" a question the system can answer.
+ */
+model OrderAdjustment {
+  id      String @id @default(cuid())
+  orderId String
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  /// Optional: the product this cost belongs to, so it shows in that product's
+  /// history rather than only in the order's.
+  productId String?
+  product   Product?        @relation(fields: [productId], references: [id], onDelete: SetNull)
+  variantId String?
+  variant   ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+
+  kind        AdjustmentKind
+  description String
+  amount      Decimal        @db.Decimal(12, 2)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([orderId])
+  @@index([productId])
+  @@map("order_adjustments")
 }
 
 // --- Partners, coupons and commissions -------------------------------------

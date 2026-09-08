@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import {
+  CanonicalCoupon,
   CanonicalCustomer,
   CanonicalOrder,
   CanonicalProduct,
@@ -31,6 +32,7 @@ import {
   NUVEMSHOP_WRITE_LANGUAGE,
 } from './nuvemshop.constants';
 import {
+  mapCoupon,
   mapCustomer,
   mapOrder,
   mapProduct,
@@ -61,6 +63,7 @@ export class NuvemshopAdapter implements EcommerceAdapter {
     webhooks: true,
     incrementalSync: true,
     customers: true,
+    coupons: true,
   };
 
   private readonly logger = new Logger(NuvemshopAdapter.name);
@@ -104,6 +107,12 @@ export class NuvemshopAdapter implements EcommerceAdapter {
   async getCustomer(externalId: string): Promise<CanonicalCustomer | null> {
     const raw = await this.client.getCustomer(externalId);
     return raw ? mapCustomer(raw) : null;
+  }
+
+  async listCoupons(params: ListParams): Promise<Page<CanonicalCoupon>> {
+    const { request, query } = toListQuery(params);
+    const result = await this.client.listCoupons(query);
+    return toPage(result.items.map(mapCoupon), result, request);
   }
 
   // --- Writes --------------------------------------------------------------

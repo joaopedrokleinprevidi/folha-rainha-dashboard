@@ -56,9 +56,9 @@ function SidebarBrand() {
       href="/dashboard"
       className="flex items-center gap-3 px-5 py-5 focus-visible:ring-[3px] focus-visible:ring-accent/40 focus-visible:outline-none"
     >
-      <BrandMark />
+      <BrandMark className="size-14" />
       <span className="min-w-0">
-        <span className="block truncate font-display text-[15px] leading-tight text-sidebar-foreground">
+        <span className="block truncate font-display text-[17px] leading-tight text-sidebar-foreground">
           Folha Rainha
         </span>
         <span className="block text-[10px] tracking-[0.16em] text-sidebar-muted uppercase">

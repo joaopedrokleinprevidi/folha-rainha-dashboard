@@ -10,25 +10,39 @@
  */
 
 import {
+  CanonicalCoupon,
   CanonicalCustomer,
   CanonicalOrder,
+  CanonicalOrderCoupon,
   CanonicalOrderItem,
   CanonicalProduct,
   CanonicalProductVariant,
   CanonicalStore,
+  CouponType,
   FulfillmentStatus,
   OrderStatus,
   PaymentStatus,
   ProductStatus,
 } from '../../domain/ecommerce/entities';
-import { I18N_LANGUAGE_PRIORITY } from './nuvemshop.constants';
+// Imported from the engine itself rather than through the entities re-export:
+// the fee rules that consume this value are defined next to it.
+import type { PaymentMethodKind } from '../../domain/pricing/profit';
 import {
+  I18N_LANGUAGE_PRIORITY,
+  NUVEMSHOP_PAYMENT_METHOD_ALIASES,
+} from './nuvemshop.constants';
+import {
+  NuvemshopCategory,
+  NuvemshopCoupon,
   NuvemshopCustomer,
   NuvemshopI18nField,
   NuvemshopImage,
   NuvemshopLineItem,
   NuvemshopMoney,
   NuvemshopOrder,
+  NuvemshopOrderCoupon,
+  NuvemshopOrderCouponEntry,
+  NuvemshopPaymentDetails,
   NuvemshopProduct,
   NuvemshopStore,
   NuvemshopVariant,
@@ -366,6 +380,179 @@ export function mapProduct(raw: NuvemshopProduct): CanonicalProduct {
   };
 }
 
+// --- Discounts and payments ------------------------------------------------
+
+const COUPON_TYPE_MAP: Record<string, CouponType> = {
+  percentage: 'PERCENTAGE',
+  absolute: 'ABSOLUTE',
+  shipping: 'SHIPPING',
+};
+
+/**
+ * An unrecognised type becomes UNKNOWN instead of a guess: a coupon whose type
+ * we misread would price every commission on it wrongly.
+ */
+export function mapCouponType(type?: string | null): CouponType {
+  if (typeof type !== 'string') return 'UNKNOWN';
+  return COUPON_TYPE_MAP[type.trim().toLowerCase()] ?? 'UNKNOWN';
+}
+
+/** Category ids, whether the payload sent ids or the whole category objects. */
+function mapCouponCategories(categories: NuvemshopCoupon['categories']): string[] {
+  if (!Array.isArray(categories)) return [];
+  return categories
+    .map((category) =>
+      category !== null && typeof category === 'object'
+        ? toStringId((category as NuvemshopCategory).id)
+        : toStringId(category),
+    )
+    .filter((id): id is string => id !== null);
+}
+
+export function mapCoupon(raw: NuvemshopCoupon): CanonicalCoupon {
+  const categories = mapCouponCategories(raw.categories);
+
+  return {
+    externalId: toStringId(raw.id) ?? '',
+    code: text(raw.code) ?? '',
+    type: mapCouponType(raw.type),
+    value: parseMoney(raw.value),
+    // Absent means the platform trimmed the field, not that the code is dead.
+    isValid: raw.valid !== false,
+    maxUses: parseInteger(raw.max_uses ?? null),
+    usedCount: parseInteger(raw.used ?? null),
+    startsAt: parseDate(raw.start_date),
+    endsAt: parseDate(raw.end_date),
+    minPrice: parseMoneyOrNull(raw.min_price),
+    externalCreatedAt: parseDate(raw.created_at),
+    externalUpdatedAt: parseDate(raw.updated_at),
+    metadata: compact({
+      includesShipping:
+        typeof raw.includes_shipping === 'boolean' ? raw.includes_shipping : undefined,
+      firstConsumerPurchase:
+        typeof raw.first_consumer_purchase === 'boolean'
+          ? raw.first_consumer_purchase
+          : undefined,
+      combinesWithOtherDiscounts:
+        typeof raw.combines_with_other_discounts === 'boolean'
+          ? raw.combines_with_other_discounts
+          : undefined,
+      categories: categories.length ? categories : undefined,
+    }),
+  };
+}
+
+/**
+ * The payment method, normalised so a PaymentFeeRule outlives a platform swap.
+ *
+ * `payment_details.method` is the reliable signal; `gateway` is only consulted
+ * when the order carries no details, which happens on manual and offline
+ * orders. Anything we cannot name confidently is OTHER — the fee engine
+ * matches on this value, so a wrong guess would silently misprice profit.
+ */
+export function mapPaymentMethodKind(
+  paymentDetails?: NuvemshopPaymentDetails | null,
+  gateway?: string | null,
+): PaymentMethodKind {
+  return (
+    matchPaymentMethod(paymentDetails?.method) ?? matchPaymentMethod(gateway) ?? 'OTHER'
+  );
+}
+
+function matchPaymentMethod(value: unknown): PaymentMethodKind | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLowerCase().replace(/[\s.-]+/g, '_');
+  if (!normalized) return null;
+
+  const exact = NUVEMSHOP_PAYMENT_METHOD_ALIASES[normalized];
+  if (exact) return exact;
+
+  // Gateways prefix the method ("pagseguro_boleto", "mercado_pago_pix"), so a
+  // compound value is read segment by segment before giving up.
+  for (const token of normalized.split('_')) {
+    const match = NUVEMSHOP_PAYMENT_METHOD_ALIASES[token];
+    if (match) return match;
+  }
+
+  return null;
+}
+
+interface OrderCouponEntry {
+  code: string;
+  externalId: string | null;
+  /** The coupon's own slice, when the payload happened to carry one. */
+  amount: number | null;
+}
+
+function asMoney(value: unknown): NuvemshopMoney {
+  return typeof value === 'string' || typeof value === 'number' ? value : null;
+}
+
+function toOrderCouponEntry(entry: NuvemshopOrderCouponEntry): OrderCouponEntry | null {
+  // The list is sometimes just the codes.
+  if (typeof entry === 'string') {
+    const code = text(entry);
+    return code ? { code, externalId: null, amount: null } : null;
+  }
+
+  if (entry === null || typeof entry !== 'object') return null;
+
+  const record = entry as NuvemshopOrderCoupon;
+  const code = text(record.code);
+  const externalId = toStringId(record.id);
+  if (!code && !externalId) return null;
+
+  return {
+    code: code ?? '',
+    externalId,
+    // Not a documented field; read only so an amount the platform does send is
+    // preferred over the approximation below.
+    amount: parseMoneyOrNull(asMoney(record.amount) ?? asMoney(record.discount)),
+  };
+}
+
+/**
+ * The coupons applied to one order, each with what it took off.
+ *
+ * The order carries a single `discount_coupon` total, so the total is what gets
+ * distributed: all of it to a lone coupon, or SPLIT EVENLY when several codes
+ * were stacked. The even split is an APPROXIMATION — the platform never says
+ * how much each individual code was worth — and it exists so a partner
+ * commission still has a base. The parts always sum back to `discount_coupon`.
+ */
+export function mapOrderCoupons(
+  raw: NuvemshopOrder['coupon'],
+  discountCoupon: number,
+): CanonicalOrderCoupon[] {
+  if (!Array.isArray(raw)) return [];
+
+  const entries = raw
+    .map(toOrderCouponEntry)
+    .filter((entry): entry is OrderCouponEntry => entry !== null);
+
+  if (entries.length === 0) return [];
+
+  // Trusted only when every entry has one; a partial set would leave the rest
+  // with no honest way to share what is left.
+  if (entries.every((entry) => entry.amount !== null)) {
+    return entries.map((entry) => ({
+      code: entry.code,
+      externalId: entry.externalId,
+      discountAmount: roundMoney(entry.amount as number),
+    }));
+  }
+
+  const share = roundMoney(discountCoupon / entries.length);
+  return entries.map((entry, index) => ({
+    code: entry.code,
+    externalId: entry.externalId,
+    // The rounding remainder lands on the first coupon so the parts still add
+    // up to the order's discount to the cent.
+    discountAmount:
+      index === 0 ? roundMoney(discountCoupon - share * (entries.length - 1)) : share,
+  }));
+}
+
 // --- Commerce --------------------------------------------------------------
 
 function mapLineItemImage(image: NuvemshopLineItem['image']): string | null {
@@ -410,6 +597,12 @@ export function mapOrder(raw: NuvemshopOrder): CanonicalOrder {
   const shippingAddress = raw.shipping_address ?? null;
   const paymentDetails = raw.payment_details ?? null;
 
+  // Absent means "no coupon discount was recorded", never "infer it from the
+  // order total": a guessed base would pay a partner a commission they never
+  // earned.
+  const discountCoupon = parseMoneyOrNull(raw.discount_coupon) ?? 0;
+  const discountGateway = parseMoneyOrNull(raw.discount_gateway) ?? 0;
+
   return {
     externalId: toStringId(raw.id) ?? '',
     number: parseInteger(raw.number) ?? 0,
@@ -422,12 +615,23 @@ export function mapOrder(raw: NuvemshopOrder): CanonicalOrder {
     fulfillmentStatus: mapFulfillmentStatus(raw.shipping_status),
     subtotal: parseMoney(raw.subtotal),
     discount: parseMoney(raw.discount),
+    discountCoupon,
+    discountGateway,
     shipping: parseMoneyOrNull(raw.shipping) ?? parseMoney(raw.shipping_cost_customer),
     tax: parseMoney(raw.tax),
     total: parseMoney(raw.total),
     currency: text(raw.currency) ?? 'BRL',
     gateway: text(raw.gateway_name) ?? text(raw.gateway),
     paymentMethod: text(paymentDetails?.method),
+    // The slug is matched first: "pagseguro" is machine vocabulary, while
+    // gateway_name is whatever the merchant sees on the receipt.
+    paymentMethodKind: mapPaymentMethodKind(
+      paymentDetails,
+      text(raw.gateway) ?? text(raw.gateway_name),
+    ),
+    cardBrand: text(paymentDetails?.credit_card_company),
+    installments: parseInteger(paymentDetails?.installments ?? null),
+    coupons: mapOrderCoupons(raw.coupon, discountCoupon),
     shippingMethod: text(raw.shipping_option) ?? text(raw.shipping_option_code),
     shippingCity: text(shippingAddress?.city),
     shippingState: text(shippingAddress?.province),
@@ -446,8 +650,14 @@ export function mapOrder(raw: NuvemshopOrder): CanonicalOrder {
     items,
     metadata: compact({
       gatewayCode: text(raw.gateway),
+      gatewayId: text(raw.gateway_id),
       creditCardCompany: text(paymentDetails?.credit_card_company),
       installments: parseInteger(paymentDetails?.installments ?? null) ?? undefined,
+      // Automatic promotions. Kept apart from the coupon slice because nobody
+      // typed a code for them, so they earn nobody a commission.
+      promotionalDiscount: parseMoneyOrNull(
+        asMoney(raw.promotional_discount?.total_discount_amount),
+      ),
       trackingUrl: text(raw.shipping_tracking_url),
       note: text(raw.note),
       token: text(raw.token),

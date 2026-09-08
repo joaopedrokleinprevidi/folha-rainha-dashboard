@@ -2,14 +2,17 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { Store, SyncRun, SyncStatus, SyncTrigger } from '@prisma/client';
 import {
+  CanonicalCoupon,
   CanonicalCustomer,
   CanonicalOrder,
+  CanonicalOrderCoupon,
   CanonicalProduct,
   CanonicalProductVariant,
   CanonicalStore,
 } from '../../domain/ecommerce/entities';
 import { EcommerceAdapter } from '../../integrations/ecommerce/ecommerce-adapter.interface';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
+import { CommissionEngineService } from '../commissions/commission-engine.service';
 
 /**
  * How SyncService gets hold of a platform client.
@@ -56,6 +59,7 @@ export class SyncService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly adapters: AdapterProvider,
+    private readonly commissions: CommissionEngineService,
   ) {}
 
   // --- Public API ----------------------------------------------------------
@@ -225,6 +229,18 @@ export class SyncService {
       if (customerResult.error) errors.push(`customers: ${customerResult.error}`);
     }
 
+    // Coupons before orders, for the same reason customers come before them:
+    // an order can only link to a coupon row that already exists. A platform
+    // without discount codes skips the step entirely rather than failing it.
+    if (adapter.capabilities.coupons && adapter.listCoupons) {
+      attempted += 1;
+      const couponResult = await this.runResource((counters) =>
+        this.pullCoupons(adapter, store.id, updatedSince, counters),
+      );
+      stats.coupons = couponResult.counters;
+      if (couponResult.error) errors.push(`coupons: ${couponResult.error}`);
+    }
+
     attempted += 1;
     const orderResult = await this.runResource((counters) =>
       this.pullOrders(adapter, store.id, updatedSince, counters),
@@ -233,7 +249,7 @@ export class SyncService {
     if (orderResult.error) errors.push(`orders: ${orderResult.error}`);
 
     const failedRecords = Object.values(stats).reduce((sum, c) => sum + c.failed, 0);
-    const status: SyncStatus =
+    let status: SyncStatus =
       errors.length >= attempted
         ? 'FAILED'
         : errors.length > 0 || failedRecords > 0
@@ -247,6 +263,27 @@ export class SyncService {
         where: { id: store.id },
         data: { lastSyncedAt: run.startedAt },
       });
+
+      // Commissions are derived from what we have just pulled, so the ledger is
+      // rebuilt in the same breath: an order that was cancelled upstream must
+      // not leave money owed to a partner behind it.
+      try {
+        const ledger = await this.commissions.recalculateForStore(store.id, {
+          since: updatedSince ?? null,
+        });
+        stats.commissions = {
+          created: ledger.created,
+          // A cancellation is an edit to an entry that already existed.
+          updated: ledger.updated + ledger.cancelled,
+          failed: 0,
+        };
+      } catch (error) {
+        // The pull itself worked, so nothing is rolled back — but a run whose
+        // ledger is stale has not fully done its job and must say so.
+        stats.commissions = { created: 0, updated: 0, failed: 1 };
+        errors.push(`commissions: ${describeError(error)}`);
+        status = 'PARTIAL';
+      }
     }
 
     this.logger.log(`Sync ${run.id} finished as ${status}`);
@@ -381,6 +418,36 @@ export class SyncService {
     }
   }
 
+  private async pullCoupons(
+    adapter: EcommerceAdapter,
+    storeId: string,
+    updatedSince: Date | undefined,
+    counters: ResourceCounters,
+  ): Promise<void> {
+    // Captured before the loop so the optional method survives narrowing.
+    const listCoupons = adapter.listCoupons;
+    if (!listCoupons) return;
+
+    for (let page = 1; page <= MAX_PAGES; page += 1) {
+      const result = await listCoupons.call(adapter, {
+        page,
+        perPage: SYNC_PAGE_SIZE,
+        ...(updatedSince ? { updatedSince } : {}),
+      });
+
+      for (const coupon of result.items) {
+        try {
+          await this.upsertCoupon(storeId, coupon, counters);
+        } catch (error) {
+          counters.failed += 1;
+          this.logger.warn(`Coupon ${coupon.code} failed to sync: ${describeError(error)}`);
+        }
+      }
+
+      if (!result.hasNextPage) break;
+    }
+  }
+
   private async pullOrders(
     adapter: EcommerceAdapter,
     storeId: string,
@@ -466,7 +533,6 @@ export class SyncService {
         barcode: variant.barcode,
         price: variant.price,
         compareAtPrice: variant.compareAtPrice,
-        costPrice: variant.costPrice,
         stock: variant.stock,
         stockManaged: variant.stockManaged,
         weight: variant.weight,
@@ -476,9 +542,17 @@ export class SyncService {
         externalUpdatedAt: variant.externalUpdatedAt,
       };
 
+      // costPrice is deliberately absent from `update`.
+      //
+      // Cost is OUR data: the operator types it in to get margin and profit, and
+      // most platforms leave the field empty. Including it here meant every sync
+      // overwrote a hand-entered cost with the platform's blank — the operator
+      // would fill in 300 costs and lose them on the next "Sincronizar".
+      // On CREATE we still seed from the platform, since a value there is better
+      // than nothing for a variant we have never seen.
       await this.prisma.productVariant.upsert({
         where: { productId_externalId: { productId, externalId: variant.externalId } },
-        create: { productId, externalId: variant.externalId, ...data },
+        create: { productId, externalId: variant.externalId, ...data, costPrice: variant.costPrice },
         update: data,
       });
     }
@@ -525,6 +599,65 @@ export class SyncService {
     const row = await this.prisma.customer.upsert({
       where: key,
       create: { storeId, externalId: customer.externalId, ...data },
+      update: data,
+      select: { id: true },
+    });
+
+    if (existing) counters.updated += 1;
+    else counters.created += 1;
+
+    return row.id;
+  }
+
+  /**
+   * Coupons are keyed by CODE, not by external id: the code is what an order
+   * quotes, it is stable, and a coupon the operator created here to track a
+   * partner has no external id at all.
+   *
+   * `partnerId`, `commissionBasis` and `commissionPercent` are deliberately
+   * absent from the payload. They are ours, the platform knows nothing about
+   * them, and a sync must never undo what the operator configured.
+   */
+  private async upsertCoupon(
+    storeId: string,
+    coupon: CanonicalCoupon,
+    counters: ResourceCounters,
+  ): Promise<string> {
+    const key = { storeId_code: { storeId, code: coupon.code } };
+
+    const existing = await this.prisma.coupon.findUnique({
+      where: key,
+      select: { id: true },
+    });
+
+    if (coupon.externalId) {
+      // A coupon renamed upstream arrives as a new code carrying an id we have
+      // already filed under the old one. The old row stays (orders reference
+      // it) but has to release the external id, which is unique per store.
+      await this.prisma.coupon.updateMany({
+        where: { storeId, externalId: coupon.externalId, code: { not: coupon.code } },
+        data: { externalId: null },
+      });
+    }
+
+    const data = {
+      externalId: coupon.externalId,
+      type: coupon.type,
+      value: coupon.value,
+      isValid: coupon.isValid,
+      maxUses: coupon.maxUses,
+      platformUsedCount: coupon.usedCount,
+      startsAt: coupon.startsAt,
+      endsAt: coupon.endsAt,
+      minPrice: coupon.minPrice,
+      externalCreatedAt: coupon.externalCreatedAt,
+      externalUpdatedAt: coupon.externalUpdatedAt,
+      metadata: toJson(coupon.metadata),
+    };
+
+    const row = await this.prisma.coupon.upsert({
+      where: key,
+      create: { storeId, code: coupon.code, ...data },
       update: data,
       select: { id: true },
     });
@@ -587,12 +720,17 @@ export class SyncService {
       fulfillmentStatus: order.fulfillmentStatus,
       subtotal: order.subtotal,
       discount: order.discount,
+      discountCoupon: order.discountCoupon,
+      discountGateway: order.discountGateway,
       shipping: order.shipping,
       tax: order.tax,
       total: order.total,
       currency: order.currency,
       gateway: order.gateway,
       paymentMethod: order.paymentMethod,
+      paymentMethodKind: order.paymentMethodKind,
+      cardBrand: order.cardBrand,
+      installments: order.installments,
       shippingMethod: order.shippingMethod,
       shippingCity: order.shippingCity,
       shippingState: order.shippingState,
@@ -617,6 +755,16 @@ export class SyncService {
         update: { ...data, ...(customerId ? { customerId } : {}) },
         select: { id: true },
       });
+
+      // Serialise everything that follows on THIS order.
+      //
+      // A full sync and an order/* webhook can reach the same order at the same
+      // moment. Both then delete the order's items and re-insert them; because
+      // each transaction only sees its own deletes, both inserts survive and the
+      // order ends up with every line twice — doubling its units in every
+      // metric. Taking the row lock here makes the second transaction wait for
+      // the first to commit, so it deletes rows that actually exist.
+      await tx.$executeRaw`SELECT id FROM orders WHERE id = ${row.id} FOR UPDATE`;
 
       // Line items are replaced wholesale rather than diffed: they carry no
       // stable external id on every platform (Nuvemshop reuses ids across
@@ -647,6 +795,23 @@ export class SyncService {
         });
       }
 
+      // Same reasoning as the line items: replaced wholesale so a re-sync is
+      // idempotent. `couponId` is a soft link — an order that quotes a coupon
+      // we have never seen still records the code it used.
+      await tx.orderCoupon.deleteMany({ where: { orderId: row.id } });
+
+      const couponLines = dedupeOrderCoupons(order.coupons);
+      if (couponLines.length > 0) {
+        await tx.orderCoupon.createMany({
+          data: couponLines.map((line) => ({
+            orderId: row.id,
+            couponId: links.coupons.get(normalizeCode(line.code)) ?? null,
+            code: line.code,
+            discountAmount: line.discountAmount,
+          })),
+        });
+      }
+
       return row.id;
     });
 
@@ -665,12 +830,16 @@ export class SyncService {
     const customerIds = new Set<string>();
     const productIds = new Set<string>();
     const variantIds = new Set<string>();
+    const couponCodes = new Set<string>();
 
     for (const order of orders) {
       if (order.externalCustomerId) customerIds.add(order.externalCustomerId);
       for (const item of order.items) {
         if (item.externalProductId) productIds.add(item.externalProductId);
         if (item.externalVariantId) variantIds.add(item.externalVariantId);
+      }
+      for (const coupon of order.coupons) {
+        if (coupon.code.trim()) couponCodes.add(coupon.code.trim());
       }
     }
 
@@ -679,6 +848,7 @@ export class SyncService {
       products: new Map(),
       variants: new Map(),
       variantsByExternalId: new Map(),
+      coupons: new Map(),
     };
 
     if (customerIds.size > 0) {
@@ -723,6 +893,40 @@ interface LinkMaps {
   /** Keyed by `${externalProductId}::${externalVariantId}`. */
   variants: Map<string, string>;
   variantsByExternalId: Map<string, string>;
+  /** Keyed by the normalised coupon code. */
+  coupons: Map<string, string>;
+}
+
+/** Coupon codes are matched case- and whitespace-insensitively. */
+function normalizeCode(code: string): string {
+  return code.trim().toLowerCase();
+}
+
+/**
+ * One row per code, because OrderCoupon is unique on (orderId, code) and a
+ * payload that repeats a code would otherwise fail the whole order's write.
+ * Repeated codes have their amounts merged rather than dropped.
+ */
+function dedupeOrderCoupons(
+  coupons: readonly CanonicalOrderCoupon[] | undefined,
+): CanonicalOrderCoupon[] {
+  if (!coupons || coupons.length === 0) return [];
+
+  const merged = new Map<string, CanonicalOrderCoupon>();
+  for (const coupon of coupons) {
+    const code = coupon.code?.trim();
+    if (!code) continue;
+
+    const key = normalizeCode(code);
+    const existing = merged.get(key);
+    if (existing) {
+      existing.discountAmount += coupon.discountAmount;
+      continue;
+    }
+    merged.set(key, { ...coupon, code });
+  }
+
+  return [...merged.values()];
 }
 
 function variantKey(externalProductId: string, externalVariantId: string): string {

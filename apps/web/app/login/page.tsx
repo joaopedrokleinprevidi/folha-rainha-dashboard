@@ -26,7 +26,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
       <main className="flex flex-1 flex-col justify-center px-5 py-12 sm:px-8 lg:px-12">
         <div className="mx-auto w-full max-w-sm">
           <div className="mb-8 flex items-center gap-3 lg:hidden">
-            <BrandMark className="size-10" priority />
+            <BrandMark className="size-14" priority />
             <span className="min-w-0">
               <span className="block font-display text-lg leading-tight text-foreground">
                 Folha Rainha
@@ -74,7 +74,7 @@ function BrandPanel() {
       />
 
       <div className="relative flex items-center gap-3">
-        <BrandMark className="size-14 rounded-2xl p-1.5" priority />
+        <BrandMark className="size-20" priority />
         <span>
           <span className="block font-display text-lg leading-tight">Folha Rainha</span>
           <span className="block text-[10px] tracking-[0.16em] text-sidebar-muted uppercase">

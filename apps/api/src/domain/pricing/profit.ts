@@ -88,6 +88,12 @@ export interface ProfitInput {
   itemsTotal: number;
   paymentFee: number;
   commissions: number;
+  /**
+   * Net effect of the order's manual adjustments: costs and extra fees add up
+   * positive (they reduce profit), recovered income subtracts. Use
+   * `netAdjustments()` to build it so the sign convention stays in one place.
+   */
+  adjustments: number;
   shippingIsPassThrough: boolean;
 }
 
@@ -98,12 +104,38 @@ export interface ProfitBreakdown {
   cogs: number;
   paymentFee: number;
   commissions: number;
+  /** Positive means the adjustments cost money; negative means they added. */
+  adjustments: number;
   netProfit: number;
   /** netProfit / netRevenue, in percent. Null when there is no revenue. */
   marginPercent: number | null;
   /** Gross margin before fees and commissions. */
   grossMarginPercent: number | null;
   costCoverage: CostCoverage;
+}
+
+export type AdjustmentKind =
+  | 'EXTRA_COST'
+  | 'EXTRA_FEE'
+  | 'EXTRA_DISCOUNT'
+  | 'EXTRA_INCOME';
+
+/**
+ * Collapses an order's adjustments into one signed number.
+ *
+ * Amounts are always stored positive; the kind is what decides direction. Doing
+ * that conversion here — rather than at each call site — is what keeps a
+ * mis-signed reimbursement from quietly inflating the profit figure.
+ */
+export function netAdjustments(
+  entries: readonly { kind: AdjustmentKind; amount: number }[],
+): number {
+  return round2(
+    entries.reduce(
+      (acc, entry) => acc + (entry.kind === 'EXTRA_INCOME' ? -entry.amount : entry.amount),
+      0,
+    ),
+  );
 }
 
 /** Money is compared and stored in cents to keep the arithmetic exact. */
@@ -180,8 +212,9 @@ export function computeProfit(input: ProfitInput): ProfitBreakdown {
   const cogs = round2(input.cogs ?? 0);
   const paymentFee = round2(input.paymentFee);
   const commissions = round2(input.commissions);
+  const adjustments = round2(input.adjustments);
 
-  const netProfit = round2(netRevenue - cogs - paymentFee - commissions);
+  const netProfit = round2(netRevenue - cogs - paymentFee - commissions - adjustments);
   const grossProfit = round2(netRevenue - cogs);
 
   return {
@@ -191,6 +224,7 @@ export function computeProfit(input: ProfitInput): ProfitBreakdown {
     cogs,
     paymentFee,
     commissions,
+    adjustments,
     netProfit,
     marginPercent: netRevenue === 0 ? null : round2((netProfit / netRevenue) * 100),
     grossMarginPercent: netRevenue === 0 ? null : round2((grossProfit / netRevenue) * 100),
@@ -208,6 +242,7 @@ export function sumProfit(breakdowns: readonly ProfitBreakdown[]): ProfitBreakdo
       cogs: acc.cogs + item.cogs,
       paymentFee: acc.paymentFee + item.paymentFee,
       commissions: acc.commissions + item.commissions,
+      adjustments: acc.adjustments + item.adjustments,
       netProfit: acc.netProfit + item.netProfit,
     }),
     {
@@ -217,6 +252,7 @@ export function sumProfit(breakdowns: readonly ProfitBreakdown[]): ProfitBreakdo
       cogs: 0,
       paymentFee: 0,
       commissions: 0,
+      adjustments: 0,
       netProfit: 0,
     },
   );
@@ -241,6 +277,7 @@ export function sumProfit(breakdowns: readonly ProfitBreakdown[]): ProfitBreakdo
     cogs: round2(total.cogs),
     paymentFee: round2(total.paymentFee),
     commissions: round2(total.commissions),
+    adjustments: round2(total.adjustments),
     netProfit,
     marginPercent: netRevenue === 0 ? null : round2((netProfit / netRevenue) * 100),
     grossMarginPercent: netRevenue === 0 ? null : round2((grossProfit / netRevenue) * 100),
@@ -293,6 +330,8 @@ export const PRICING_DEFINITIONS = {
   paymentFee:
     'Taxa do adquirente, calculada pelas regras cadastradas. Nenhuma plataforma expõe esse valor.',
   commissions: 'Comissões de parceiros geradas pelos cupons usados nos pedidos do período.',
-  netProfit: 'Receita líquida − CMV − taxa de pagamento − comissões.',
+  adjustments:
+    'Custos e receitas lançados manualmente em pedidos específicos — o gasto inesperado que a plataforma não registra.',
+  netProfit: 'Receita líquida − CMV − taxa de pagamento − comissões − ajustes.',
   marginPercent: 'Lucro líquido dividido pela receita líquida.',
 } as const;

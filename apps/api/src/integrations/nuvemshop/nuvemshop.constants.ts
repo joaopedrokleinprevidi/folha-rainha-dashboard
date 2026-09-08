@@ -5,6 +5,8 @@
  * know that these values exist.
  */
 
+import type { PaymentMethodKind } from '../../domain/pricing/profit';
+
 /** nuvemshop.com.br is an exact alias of tiendanube.com; the API answers here. */
 export const NUVEMSHOP_API_BASE_URL = 'https://api.tiendanube.com';
 
@@ -71,6 +73,40 @@ export const NUVEMSHOP_WEBHOOK_EVENTS = [
 ] as const;
 
 export type NuvemshopWebhookEvent = (typeof NUVEMSHOP_WEBHOOK_EVENTS)[number];
+
+// --- Discounts -------------------------------------------------------------
+
+/** The `type` values GET /coupons documents. Anything else maps to UNKNOWN. */
+export const NUVEMSHOP_COUPON_TYPES = ['percentage', 'absolute', 'shipping'] as const;
+
+// --- Payments --------------------------------------------------------------
+
+/**
+ * Payment vocabulary of the Brazilian gateways this platform fronts.
+ *
+ * The keys are the tokens the platform emits in `payment_details.method` and,
+ * when that is missing, in `gateway`. Everything absent from this table is
+ * OTHER: a fee rule for a method we cannot name would be a guess, and the
+ * profit engine must never guess.
+ */
+export const NUVEMSHOP_PAYMENT_METHOD_ALIASES: Readonly<
+  Record<string, PaymentMethodKind>
+> = {
+  pix: 'PIX',
+  credit_card: 'CREDIT_CARD',
+  credit: 'CREDIT_CARD',
+  debit_card: 'DEBIT_CARD',
+  debit: 'DEBIT_CARD',
+  boleto: 'BOLETO',
+  ticket: 'BOLETO',
+  wallet: 'WALLET',
+  mercadopago_wallet: 'WALLET',
+  pagseguro_wallet: 'WALLET',
+  bank_transfer: 'BANK_TRANSFER',
+  transfer: 'BANK_TRANSFER',
+  cash: 'CASH',
+  money: 'CASH',
+};
 
 // --- i18n ------------------------------------------------------------------
 

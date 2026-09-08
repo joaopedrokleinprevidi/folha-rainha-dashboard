@@ -118,15 +118,22 @@ const requireCustomBounds = (
   }
 };
 
-/** `null` clears the field (it becomes a catch-all); absent leaves it alone. */
+/**
+ * `null` clears the field (the rule becomes a catch-all on it); an absent key
+ * leaves it alone. A cleared input arrives as "" and means the same as null,
+ * which is why the blank is folded in before validation rather than rejected.
+ */
 const nullableText = (max: number) =>
-  z
-    .string()
-    .trim()
-    .min(1)
-    .max(max)
-    .nullish()
-    .transform((value) => value ?? null);
+  z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? null : value),
+    z
+      .string()
+      .trim()
+      .min(1)
+      .max(max)
+      .nullish()
+      .transform((value) => value ?? null),
+  );
 
 const nullableInstallments = z
   .number()

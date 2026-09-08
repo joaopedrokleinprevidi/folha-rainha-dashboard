@@ -396,6 +396,8 @@ export interface ProfitBreakdown {
   cogs: number;
   paymentFee: number;
   commissions: number;
+  /** Manual per-order lines. Positive costs money, negative gave it back. */
+  adjustments: number;
   netProfit: number;
   marginPercent: number | null;
   grossMarginPercent: number | null;

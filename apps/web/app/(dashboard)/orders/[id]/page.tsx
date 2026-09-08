@@ -9,10 +9,8 @@ import {
   OrderShippingCard,
 } from '@/components/orders/order-detail-cards';
 import { OrderItemsPanel } from '@/components/orders/order-items-panel';
-import {
-  OrderAdjustments,
-  toAdjustmentProductOptions,
-} from '@/components/sales/order-adjustments';
+import { OrderAdjustments } from '@/components/sales/order-adjustments';
+import type { AdjustmentProductOption } from '@/components/sales/order-adjustments';
 import { PageHeader } from '@/components/shared/page-header';
 import { Badge } from '@/components/ui/badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -96,7 +94,7 @@ export default async function OrderDetailPage({ params }: OrderPageProps) {
           <OrderAdjustments
             orderId={order.id}
             adjustments={order.adjustments}
-            products={toAdjustmentProductOptions(order.items)}
+            products={adjustmentProductOptions(order)}
           />
         </div>
 
@@ -108,4 +106,30 @@ export default async function OrderDetailPage({ params }: OrderPageProps) {
       </div>
     </div>
   );
+}
+
+/**
+ * The products this order's adjustments can be attributed to.
+ *
+ * Built here rather than imported from the adjustments component: that module
+ * is marked 'use client', so a Server Component importing a function from it
+ * receives a client reference, not the function, and calling it throws at
+ * render time. Types are safe to import — they are erased at build.
+ */
+function adjustmentProductOptions(order: OrderDetail): AdjustmentProductOption[] {
+  const seen = new Set<string>();
+  const options: AdjustmentProductOption[] = [];
+
+  for (const item of order.items) {
+    if (!item.productId || seen.has(item.productId)) continue;
+    seen.add(item.productId);
+    options.push({
+      productId: item.productId,
+      name: item.name,
+      variantName: item.variantName,
+      sku: item.sku,
+    });
+  }
+
+  return options;
 }

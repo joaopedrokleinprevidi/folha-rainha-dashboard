@@ -1,0 +1,26 @@
+# Local development database.
+#
+# Production runs on Supabase Postgres; this exists so the dashboard can be
+# built and demoed without any cloud account. Same Postgres major version
+# Supabase ships, so migrations behave identically.
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: folha-rainha-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: folha
+      POSTGRES_PASSWORD: folha
+      POSTGRES_DB: folha_rainha
+    ports:
+      - '5432:5432'
+    volumes:
+      - folha-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U folha -d folha_rainha']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  folha-pgdata:

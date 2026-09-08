@@ -1,0 +1,1597 @@
+/**
+ * Demo seed for Loja Folha Rainha.
+ *
+ * This script builds a *believable* store, not random noise: the order volume
+ * follows a growth trend, a weekly rhythm and two promo spikes, and every money
+ * figure is computed in integer cents so subtotal - discount + shipping always
+ * equals the total.
+ *
+ * It is deterministic on purpose. No `Math.random()` is used anywhere; every
+ * decision comes out of mulberry32 streams with fixed seeds, so the same store
+ * comes out of every run and screenshots stay reproducible.
+ *
+ * It is also idempotent and narrow: it only ever writes to the store whose
+ * externalId is `demo-folha-rainha`, wiping that store's generated rows before
+ * regenerating them. A real connected store is never touched.
+ *
+ *   npm run db:seed        (from the repo root or apps/api)
+ */
+
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { Prisma, PrismaClient } from '@prisma/client';
+import { hash } from 'bcryptjs';
+import {
+  FulfillmentStatus,
+  OrderStatus,
+  PaymentStatus,
+} from '../src/domain/ecommerce/entities';
+import { isRevenueOrder } from '../src/domain/ecommerce/metrics';
+import realCatalog from './catalog.json';
+
+// ---------------------------------------------------------------------------
+// Environment
+// ---------------------------------------------------------------------------
+
+/**
+ * Minimal .env reader. `tsx prisma/seed.ts` does not go through the Nest boot
+ * sequence, so DATABASE_URL and the SEED_* values are loaded here without
+ * pulling a dependency in. Existing process env always wins.
+ */
+function loadDotEnvFiles(): void {
+  const candidates = [
+    resolve(__dirname, '..', '.env'),
+    resolve(__dirname, '..', '..', '..', '.env'),
+  ];
+
+  for (const file of candidates) {
+    if (!existsSync(file)) continue;
+
+    for (const rawLine of readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const match = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(rawLine);
+      if (!match) continue;
+
+      const key = match[1];
+      if (process.env[key] !== undefined) continue;
+
+      let value = match[2];
+      const quoted =
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"));
+      if (quoted && value.length >= 2) value = value.slice(1, -1);
+
+      process.env[key] = value;
+    }
+  }
+}
+
+loadDotEnvFiles();
+
+const prisma = new PrismaClient();
+
+const ADMIN_EMAIL = (process.env.SEED_ADMIN_EMAIL ?? 'admin@lojafolharainha.com.br')
+  .toLowerCase()
+  .trim();
+const ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD ?? 'folharainha2026';
+const ADMIN_NAME = process.env.SEED_ADMIN_NAME ?? 'Administrador';
+
+// ---------------------------------------------------------------------------
+// Deterministic randomness
+// ---------------------------------------------------------------------------
+
+function mulberry32(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** "FOLH" / "ORDE" / "LIFE" — changing these reshuffles the demo store. */
+const CATALOG_SEED = 0x464f4c48;
+const ORDERS_SEED = 0x4f524445;
+const LIFECYCLE_SEED = 0x4c494645;
+
+/**
+ * The active stream. Order generation runs several times while the growth curve
+ * is calibrated, so it restarts from ORDERS_SEED on every attempt and produces
+ * byte-identical data for a given curve.
+ */
+let rand = mulberry32(CATALOG_SEED);
+
+function resetStream(seed: number): void {
+  rand = mulberry32(seed);
+}
+
+const randInt = (min: number, max: number): number => min + Math.floor(rand() * (max - min + 1));
+const chance = (probability: number): boolean => rand() < probability;
+
+function pick<T>(items: readonly T[]): T {
+  return items[Math.floor(rand() * items.length)];
+}
+
+type WeightedEntries<T> = readonly (readonly [T, number])[];
+
+function weightedPick<T>(entries: WeightedEntries<T>): T {
+  let total = 0;
+  for (const [, weight] of entries) total += weight;
+
+  let cursor = rand() * total;
+  for (const [value, weight] of entries) {
+    cursor -= weight;
+    if (cursor <= 0) return value;
+  }
+  return entries[entries.length - 1][0];
+}
+
+function shuffle<T>(items: readonly T[]): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rand() * (i + 1));
+    const swap = copy[i];
+    copy[i] = copy[j];
+    copy[j] = swap;
+  }
+  return copy;
+}
+
+// ---------------------------------------------------------------------------
+// Money + time helpers
+// ---------------------------------------------------------------------------
+
+/** Every amount travels as integer cents and only becomes Decimal at write time. */
+const toCents = (reais: number): number => Math.round(reais * 100);
+const decimal = (cents: number): string => (cents / 100).toFixed(2);
+const kilos = (value: number): string => value.toFixed(3);
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+
+const NOW = new Date();
+const WINDOW_DAYS = 180;
+
+/** Local midnight of the oldest day in the window, DST-safe. */
+const FIRST_DAY = new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate() - (WINDOW_DAYS - 1));
+
+const dayDate = (index: number): Date =>
+  new Date(FIRST_DAY.getFullYear(), FIRST_DAY.getMonth(), FIRST_DAY.getDate() + index);
+
+const addHours = (date: Date, hours: number): Date => new Date(date.getTime() + hours * HOUR_MS);
+const addDays = (date: Date, days: number): Date => new Date(date.getTime() + days * DAY_MS);
+const daysAgo = (days: number): Date => new Date(NOW.getTime() - days * DAY_MS);
+const earliest = (a: Date, b: Date): Date => (a.getTime() <= b.getTime() ? a : b);
+const latest = (dates: readonly Date[]): Date =>
+  dates.reduce((acc, date) => (date.getTime() > acc.getTime() ? date : acc));
+
+const brl = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+
+function slug(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+// ---------------------------------------------------------------------------
+// Demo store identity
+// ---------------------------------------------------------------------------
+
+const DEMO_EXTERNAL_ID = 'demo-folha-rainha';
+const STORE_NAME = 'Loja Folha Rainha';
+const STORE_DOMAIN = 'lojafolharainha.com.br';
+const LOW_STOCK_THRESHOLD = 5;
+
+const CUSTOMER_COUNT = 140;
+const ORDER_COUNT = 520;
+/** Checkouts finished without an account. Keeps the customer link nullable in the demo. */
+const GUEST_ORDER_RATE = 0.08;
+/** Last 30 days vs. the 30 before. */
+const TARGET_MONTHLY_GROWTH = 1.35;
+
+// ---------------------------------------------------------------------------
+// Catalog
+// ---------------------------------------------------------------------------
+
+type Category =
+  | 'Camisetas Coloridas'
+  | 'Camisetas Brancas'
+  | 'Linha Santo Daime'
+  | 'Povo da Rua'
+  | 'Oversize'
+  | 'Canecas'
+  | 'Garrafas Squeeze'
+  | 'Porta Guias';
+
+interface CatalogEntry {
+  name: string;
+  category: Category;
+  skuBase: string;
+  /** Price in reais for the base sizes; GG may carry a small surcharge. */
+  price: number;
+  color: string | null;
+  status: 'ACTIVE' | 'DRAFT' | 'ARCHIVED';
+  /** Relative demand. 0 keeps a product out of the order stream. */
+  popularity: number;
+  tagline: string;
+  tags: string[];
+  /** Real photograph of the product, served from the web app's /public. */
+  imageUrl: string;
+  images: string[];
+}
+
+const APPAREL_CATEGORIES: readonly Category[] = [
+  'Camisetas Coloridas',
+  'Camisetas Brancas',
+  'Linha Santo Daime',
+  'Povo da Rua',
+  'Oversize',
+];
+
+const SIZES = ['P', 'M', 'G', 'GG'] as const;
+
+const CATEGORY_BLURB: Record<Category, string> = {
+  'Camisetas Coloridas':
+    'Malha 100% algodão penteado 30.1 tingida por reativo, gola ribana e serigrafia com tinta à base de água. Modelagem unissex, do P ao GG.',
+  'Camisetas Brancas':
+    'Algodão penteado 30.1 branco, gola ribana reforçada e estampa que não craquela na lavagem. Modelagem unissex, do P ao GG.',
+  'Linha Santo Daime':
+    'Algodão penteado 30.1 com acabamento reforçado na gola e na barra. Pensada para o uso em trabalhos e também no dia a dia.',
+  'Povo da Rua':
+    'Malha 100% algodão penteado 30.1, estampa em serigrafia de duas cores e etiqueta interna impressa. Modelagem unissex.',
+  Oversize:
+    'Malha pesada 100% algodão, ombro caído e barra reta. Modelagem oversize unissex — se quiser o caimento justo, peça um tamanho abaixo.',
+  Canecas:
+    'Cerâmica esmaltada de 325 ml com impressão permanente. Pode ir ao micro-ondas e à lava-louças.',
+  'Garrafas Squeeze':
+    'Alumínio de 700 ml com pintura fosca, tampa rosqueável e mosquetão. Livre de BPA.',
+  'Porta Guias':
+    'Algodão cru com forro interno, bordado feito à mão e cordão ajustável. Guarda até seis guias sem embolar.',
+};
+
+const CATEGORY_WEIGHT_KG: Record<Category, number> = {
+  'Camisetas Coloridas': 0.22,
+  'Camisetas Brancas': 0.21,
+  'Linha Santo Daime': 0.22,
+  'Povo da Rua': 0.22,
+  Oversize: 0.29,
+  Canecas: 0.42,
+  'Garrafas Squeeze': 0.19,
+  'Porta Guias': 0.11,
+};
+
+/**
+ * The demo catalog is the store's REAL catalog.
+ *
+ * Product names, categories, colourways and photographs were read off the
+ * actual product images in assets/catalogo-produtos-imagens and written to
+ * prisma/catalog.json. Everything commercial below it — price, SKU, stock,
+ * demand weight, description — is generated here, because those numbers live
+ * only inside Nuvemshop and we do not have them yet.
+ */
+interface RealCatalogItem {
+  slug: string;
+  name: string;
+  type: string;
+  category: string;
+  colorway: string;
+  entity: string | null;
+  imageUrl: string;
+  images: string[];
+}
+
+const CATEGORY_FROM_PHOTOS: Record<string, Category> = {
+  'Camisetas Coloridas': 'Camisetas Coloridas',
+  'Camisetas Brancas': 'Camisetas Brancas',
+  'Santo Daime': 'Linha Santo Daime',
+  'Povo da Rua': 'Povo da Rua',
+  Oversize: 'Oversize',
+  Canecas: 'Canecas',
+  'Garrafas Squeeze': 'Garrafas Squeeze',
+  'Porta Guias': 'Porta Guias',
+};
+
+/** Retail price ladders per category, in reais. */
+const PRICE_LADDER: Record<Category, readonly number[]> = {
+  'Camisetas Coloridas': [89.9, 95, 99.9, 109.9],
+  'Camisetas Brancas': [79.9, 85, 89.9, 95],
+  'Linha Santo Daime': [89.9, 95, 99.9, 109.9],
+  'Povo da Rua': [89.9, 95, 99.9, 109.9],
+  Oversize: [109.9, 119.9, 129.9],
+  Canecas: [49.9, 55, 59.9],
+  'Garrafas Squeeze': [69.9, 79.9, 89.9],
+  'Porta Guias': [39.9, 45, 49.9, 59.9],
+};
+
+const SKU_PREFIX: Record<string, string> = {
+  CAMISETA: 'CAM',
+  CANECA: 'CAN',
+  GARRAFA: 'GAR',
+  PORTA_GUIAS: 'PTG',
+  ACESSORIO: 'ACS',
+};
+
+/** Words that carry no meaning inside a SKU. */
+const SKU_STOPWORDS = new Set([
+  'camiseta', 'caneca', 'garrafa', 'squeeze', 'porta', 'guias', 'oversize',
+  'de', 'do', 'da', 'das', 'dos', 'e', 'o', 'a', 'as', 'os', 'que', 'com', 'nas', 'no',
+]);
+
+function buildSkuBase(item: RealCatalogItem, taken: Set<string>): string {
+  const prefix = SKU_PREFIX[item.type] ?? 'FR';
+  const words = item.slug
+    .split('-')
+    .filter((word) => word.length > 1 && !SKU_STOPWORDS.has(word))
+    .slice(0, 3)
+    .map((word) => word.toUpperCase());
+
+  const base = [prefix, ...(words.length > 0 ? words : ['ITEM'])].join('-');
+
+  // Two different products can reduce to the same words; SKUs must stay unique.
+  let candidate = base;
+  let suffix = 2;
+  while (taken.has(candidate)) {
+    candidate = `${base}-${suffix}`;
+    suffix += 1;
+  }
+  taken.add(candidate);
+  return candidate;
+}
+
+function buildTagline(item: RealCatalogItem, category: Category, index: number): string {
+  const colour = item.colorway.toLowerCase();
+
+  if (item.entity) {
+    const templates = [
+      `${item.entity} em arte desenhada à mão, aplicada na peça ${colour}.`,
+      `Homenagem a ${item.entity}, da nossa linha ${category}.`,
+      `A força de ${item.entity} estampada em ${colour}, no acabamento da casa.`,
+    ];
+    return templates[index % templates.length];
+  }
+
+  const templates = [
+    `Arte exclusiva da Folha Rainha em ${colour}, da linha ${category}.`,
+    `Peça ${colour} da linha ${category}, com estampa própria da casa.`,
+  ];
+  return templates[index % templates.length];
+}
+
+const CATALOG: readonly CatalogEntry[] = (() => {
+  // A private stream so building the catalog never perturbs the shared one.
+  const catalogRand = mulberry32(0xca7a106);
+  const takenSkus = new Set<string>();
+
+  return (realCatalog as RealCatalogItem[]).map((item, index) => {
+    const category = CATEGORY_FROM_PHOTOS[item.category] ?? 'Camisetas Brancas';
+    const ladder = PRICE_LADDER[category];
+    const price = ladder[Math.floor(catalogRand() * ladder.length)];
+
+    // A handful of products are parked so the status filters have real data.
+    const status: CatalogEntry['status'] =
+      index % 23 === 7 ? 'DRAFT' : index % 41 === 13 ? 'ARCHIVED' : 'ACTIVE';
+
+    const tags = [
+      'folha rainha',
+      category.toLowerCase(),
+      ...(item.entity ? [item.entity.toLowerCase()] : []),
+      item.colorway.toLowerCase(),
+    ];
+
+    return {
+      name: item.name,
+      category,
+      skuBase: buildSkuBase(item, takenSkus),
+      price,
+      color: item.colorway,
+      status,
+      // Parked products stay out of the order stream; the rest get a spread of
+      // demand so the "top products" ranking is not a flat line.
+      popularity: status === 'ACTIVE' ? 2 + Math.floor(catalogRand() * 9) : 0,
+      tagline: buildTagline(item, category, index),
+      tags: Array.from(new Set(tags)),
+      imageUrl: item.imageUrl,
+      images: item.images,
+    } satisfies CatalogEntry;
+  });
+})();
+
+// ---------------------------------------------------------------------------
+// People
+// ---------------------------------------------------------------------------
+
+const FIRST_NAMES: readonly string[] = [
+  'Ana', 'Beatriz', 'Camila', 'Carla', 'Daniela', 'Eduarda', 'Fernanda', 'Gabriela',
+  'Helena', 'Isabela', 'Juliana', 'Larissa', 'Letícia', 'Luana', 'Mariana', 'Natália',
+  'Patrícia', 'Priscila', 'Rafaela', 'Renata', 'Sabrina', 'Tatiane', 'Vanessa', 'Yasmin',
+  'Bruna', 'Cristiane', 'Andressa', 'Simone', 'Adriana', 'Michele', 'Aline', 'Débora',
+  'André', 'Bruno', 'Caio', 'Daniel', 'Eduardo', 'Felipe', 'Gustavo', 'Henrique',
+  'Igor', 'João', 'Lucas', 'Marcelo', 'Matheus', 'Otávio', 'Paulo', 'Rafael',
+  'Ricardo', 'Rodrigo', 'Thiago', 'Vinícius', 'Wesley', 'Fábio', 'Leandro', 'Murilo',
+  'Sérgio', 'Alexandre', 'Diego', 'Everton',
+];
+
+const SURNAMES: readonly string[] = [
+  'Silva', 'Santos', 'Oliveira', 'Souza', 'Rodrigues', 'Ferreira', 'Alves', 'Pereira',
+  'Lima', 'Gomes', 'Costa', 'Ribeiro', 'Martins', 'Carvalho', 'Almeida', 'Lopes',
+  'Soares', 'Fernandes', 'Vieira', 'Barbosa', 'Rocha', 'Dias', 'Nascimento', 'Andrade',
+  'Moreira', 'Nunes', 'Marques', 'Machado', 'Mendes', 'Freitas', 'Cardoso', 'Ramos',
+  'Gonçalves', 'Santana', 'Teixeira', 'Araújo', 'Correia', 'Cavalcanti', 'Monteiro', 'Batista',
+];
+
+const EMAIL_DOMAINS: WeightedEntries<string> = [
+  ['gmail.com', 45],
+  ['hotmail.com', 20],
+  ['outlook.com', 15],
+  ['yahoo.com.br', 8],
+  ['uol.com.br', 6],
+  ['icloud.com', 6],
+] as const;
+
+interface Location {
+  city: string;
+  state: string;
+  ddd: string;
+  /** First digit of the CEP, so the generated codes land in the right region. */
+  zipHead: string;
+  weight: number;
+}
+
+const LOCATIONS: readonly Location[] = [
+  { city: 'São Paulo', state: 'SP', ddd: '11', zipHead: '0', weight: 14 },
+  { city: 'Campinas', state: 'SP', ddd: '19', zipHead: '1', weight: 4 },
+  { city: 'Santo André', state: 'SP', ddd: '11', zipHead: '0', weight: 3 },
+  { city: 'Guarulhos', state: 'SP', ddd: '11', zipHead: '0', weight: 3 },
+  { city: 'Ribeirão Preto', state: 'SP', ddd: '16', zipHead: '1', weight: 3 },
+  { city: 'Santos', state: 'SP', ddd: '13', zipHead: '1', weight: 3 },
+  { city: 'Rio de Janeiro', state: 'RJ', ddd: '21', zipHead: '2', weight: 10 },
+  { city: 'Niterói', state: 'RJ', ddd: '21', zipHead: '2', weight: 3 },
+  { city: 'Petrópolis', state: 'RJ', ddd: '24', zipHead: '2', weight: 3 },
+  { city: 'Belo Horizonte', state: 'MG', ddd: '31', zipHead: '3', weight: 7 },
+  { city: 'Uberlândia', state: 'MG', ddd: '34', zipHead: '3', weight: 3 },
+  { city: 'Juiz de Fora', state: 'MG', ddd: '32', zipHead: '3', weight: 3 },
+  { city: 'Salvador', state: 'BA', ddd: '71', zipHead: '4', weight: 6 },
+  { city: 'Feira de Santana', state: 'BA', ddd: '75', zipHead: '4', weight: 2 },
+  { city: 'Porto Seguro', state: 'BA', ddd: '73', zipHead: '4', weight: 2 },
+  { city: 'Curitiba', state: 'PR', ddd: '41', zipHead: '8', weight: 5 },
+  { city: 'Londrina', state: 'PR', ddd: '43', zipHead: '8', weight: 2 },
+  { city: 'Foz do Iguaçu', state: 'PR', ddd: '45', zipHead: '8', weight: 1 },
+  { city: 'Porto Alegre', state: 'RS', ddd: '51', zipHead: '9', weight: 4 },
+  { city: 'Caxias do Sul', state: 'RS', ddd: '54', zipHead: '9', weight: 1 },
+  { city: 'Florianópolis', state: 'SC', ddd: '48', zipHead: '8', weight: 3 },
+  { city: 'Joinville', state: 'SC', ddd: '47', zipHead: '8', weight: 1 },
+  { city: 'Recife', state: 'PE', ddd: '81', zipHead: '5', weight: 3 },
+  { city: 'Olinda', state: 'PE', ddd: '81', zipHead: '5', weight: 1 },
+  { city: 'Fortaleza', state: 'CE', ddd: '85', zipHead: '6', weight: 3 },
+  { city: 'Brasília', state: 'DF', ddd: '61', zipHead: '7', weight: 2 },
+  { city: 'Goiânia', state: 'GO', ddd: '62', zipHead: '7', weight: 2 },
+  { city: 'Vitória', state: 'ES', ddd: '27', zipHead: '2', weight: 2 },
+  { city: 'Manaus', state: 'AM', ddd: '92', zipHead: '6', weight: 2 },
+  { city: 'Belém', state: 'PA', ddd: '91', zipHead: '6', weight: 2 },
+  { city: 'Cuiabá', state: 'MT', ddd: '65', zipHead: '7', weight: 1 },
+  { city: 'Rio Branco', state: 'AC', ddd: '68', zipHead: '6', weight: 2 },
+];
+
+const LOCATION_TABLE: WeightedEntries<Location> = LOCATIONS.map(
+  (location) => [location, location.weight] as const,
+);
+
+function phoneFor(ddd: string): string {
+  return `(${ddd}) 9${randInt(1000, 9999)}-${randInt(1000, 9999)}`;
+}
+
+function zipFor(head: string): string {
+  return `${head}${randInt(1000, 9999)}-${randInt(100, 999)}`;
+}
+
+function cpfCheckDigit(digits: readonly number[], startWeight: number): number {
+  let sum = 0;
+  digits.forEach((digit, index) => {
+    sum += digit * (startWeight - index);
+  });
+  const remainder = (sum * 10) % 11;
+  return remainder === 10 ? 0 : remainder;
+}
+
+/** A syntactically valid CPF (correct check digits) so the UI can format it. */
+function cpf(): string {
+  const digits: number[] = Array.from({ length: 9 }, () => randInt(0, 9));
+  digits.push(cpfCheckDigit(digits, 10));
+  digits.push(cpfCheckDigit(digits, 11));
+  const text = digits.join('');
+  return `${text.slice(0, 3)}.${text.slice(3, 6)}.${text.slice(6, 9)}-${text.slice(9)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Demand curve
+// ---------------------------------------------------------------------------
+
+/** Sunday and Saturday are quiet; Monday to Wednesday carry the week. */
+const WEEKDAY_FACTORS: readonly number[] = [0.72, 1.24, 1.26, 1.16, 1.04, 0.92, 0.68];
+
+interface Spike {
+  center: number;
+  halfWidth: number;
+  peak: number;
+}
+
+const SPIKES: readonly Spike[] = [
+  // Promo week roughly 45 days ago.
+  { center: WINDOW_DAYS - 1 - 45, halfWidth: 3.5, peak: 2.15 },
+  // Second push roughly 12 days ago.
+  { center: WINDOW_DAYS - 1 - 12, halfWidth: 3, peak: 2.35 },
+];
+
+function spikeFactor(dayIndex: number): number {
+  let factor = 1;
+  for (const spike of SPIKES) {
+    const distance = Math.abs(dayIndex - spike.center);
+    if (distance > spike.halfWidth) continue;
+    const bell = Math.cos((distance / spike.halfWidth) * (Math.PI / 2));
+    factor *= 1 + (spike.peak - 1) * bell;
+  }
+  return factor;
+}
+
+const HOUR_TABLE: WeightedEntries<number> = [
+  0.4, 0.25, 0.15, 0.1, 0.1, 0.15, 0.3, 0.6, 1.0, 1.6, 2.0, 2.1, 1.7, 1.6, 2.0, 2.1, 2.0, 1.8,
+  1.7, 2.2, 2.6, 2.5, 1.8, 1.0,
+].map((weight, hour) => [hour, weight] as const);
+
+function placedAtFor(dayIndex: number): Date {
+  const base = dayDate(dayIndex);
+  const stamp = new Date(
+    base.getFullYear(),
+    base.getMonth(),
+    base.getDate(),
+    weightedPick(HOUR_TABLE),
+    randInt(0, 59),
+    randInt(0, 59),
+  );
+  // Today's orders must not land in the future.
+  return stamp.getTime() > NOW.getTime()
+    ? new Date(NOW.getTime() - randInt(3, 180) * 60_000)
+    : stamp;
+}
+
+/**
+ * The number of orders per day: a cubic growth trend x weekday rhythm x promo
+ * spikes x a little noise. The trend amplitude is solved numerically so that the
+ * last 30 days come out ~35% ahead of the 30 before them, spikes included.
+ */
+function buildDailyOrderCounts(targetGrowth: number): number[] {
+  const noise = Array.from({ length: WINDOW_DAYS }, () => 0.86 + rand() * 0.28);
+  const shape = Array.from(
+    { length: WINDOW_DAYS },
+    (_unused, day) => WEEKDAY_FACTORS[dayDate(day).getDay()] * spikeFactor(day) * noise[day],
+  );
+
+  const weightsFor = (amplitude: number): number[] =>
+    shape.map((factor, day) => (1 + amplitude * (day / (WINDOW_DAYS - 1)) ** 3) * factor);
+
+  const growthAt = (amplitude: number): number => {
+    const weights = weightsFor(amplitude);
+    const sum = (from: number, to: number): number =>
+      weights.slice(from, to).reduce((acc, value) => acc + value, 0);
+    const previous = sum(WINDOW_DAYS - 60, WINDOW_DAYS - 30);
+    return previous === 0 ? 0 : sum(WINDOW_DAYS - 30, WINDOW_DAYS) / previous;
+  };
+
+  let low = 0;
+  let high = 24;
+  for (let step = 0; step < 60; step += 1) {
+    const mid = (low + high) / 2;
+    if (growthAt(mid) < targetGrowth) low = mid;
+    else high = mid;
+  }
+
+  const weights = weightsFor((low + high) / 2);
+  const total = weights.reduce((acc, value) => acc + value, 0);
+  const exact = weights.map((weight) => (ORDER_COUNT * weight) / total);
+  const counts = exact.map((value) => Math.floor(value));
+
+  // Largest remainder, so the daily counts add up to exactly ORDER_COUNT.
+  let remaining = ORDER_COUNT - counts.reduce((acc, value) => acc + value, 0);
+  const byRemainder = exact
+    .map((value, day) => ({ day, remainder: value - Math.floor(value) }))
+    .sort((a, b) => b.remainder - a.remainder);
+
+  let cursor = 0;
+  while (remaining > 0 && byRemainder.length > 0) {
+    counts[byRemainder[cursor % byRemainder.length].day] += 1;
+    cursor += 1;
+    remaining -= 1;
+  }
+
+  return counts;
+}
+
+// ---------------------------------------------------------------------------
+// In-memory model
+// ---------------------------------------------------------------------------
+
+interface BuiltVariant {
+  externalId: string;
+  productExternalId: string;
+  productIndex: number;
+  productName: string;
+  name: string;
+  sku: string;
+  priceCents: number;
+  costCents: number;
+  compareAtCents: number | null;
+  stock: number;
+  position: number;
+  attributes: Record<string, string> | null;
+  weightKg: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+interface BuiltProduct {
+  entry: CatalogEntry;
+  index: number;
+  externalId: string;
+  createdAt: Date;
+  updatedAt: Date;
+  publishedAt: Date | null;
+  variants: BuiltVariant[];
+}
+
+interface BuiltCustomer {
+  index: number;
+  externalId: string;
+  name: string;
+  email: string;
+  phone: string;
+  document: string | null;
+  acceptsMarketing: boolean;
+  location: Location;
+  loyalty: number;
+  firstOrderAt: Date | null;
+  lastOrderAt: Date | null;
+  createdAt: Date;
+}
+
+interface BuiltOrder {
+  externalId: string;
+  customerIndex: number | null;
+  row: Prisma.OrderCreateManyInput;
+  items: Omit<Prisma.OrderItemCreateManyInput, 'orderId'>[];
+  placedAt: Date;
+  totalCents: number;
+  countsAsRevenue: boolean;
+  isRepeatPurchase: boolean;
+}
+
+function buildCatalog(): BuiltProduct[] {
+  const products: BuiltProduct[] = CATALOG.map((entry, index) => {
+    const externalId = `demo-p-${String(index + 1).padStart(2, '0')}`;
+    const createdAt = daysAgo(randInt(60, 420));
+    const updatedAt = latest([createdAt, daysAgo(randInt(1, 45))]);
+    const publishedAt = entry.status === 'DRAFT' ? null : addDays(createdAt, randInt(0, 3));
+
+    const isApparel = APPAREL_CATEGORIES.includes(entry.category);
+    const basePriceCents = toCents(entry.price);
+    const onPromotion = chance(0.2);
+    const largeSizeSurcharge = isApparel && chance(0.25) ? 1000 : 0;
+
+    const variants: BuiltVariant[] = [];
+
+    const makeVariant = (
+      suffix: string,
+      name: string,
+      priceCents: number,
+      attributes: Record<string, string> | null,
+      position: number,
+    ): BuiltVariant => ({
+      externalId: `demo-v-${index + 1}-${position + 1}`,
+      productExternalId: externalId,
+      productIndex: index,
+      productName: entry.name,
+      name,
+      sku: `${entry.skuBase}-${suffix}`,
+      priceCents,
+      costCents: Math.round(priceCents * (0.38 + rand() * 0.1)),
+      compareAtCents: onPromotion ? priceCents + 2000 : null,
+      stock: 0, // assigned by allocateStock()
+      position,
+      attributes,
+      weightKg: CATEGORY_WEIGHT_KG[entry.category],
+      createdAt,
+      updatedAt,
+    });
+
+    if (isApparel) {
+      SIZES.forEach((size, position) => {
+        const priceCents = basePriceCents + (size === 'GG' ? largeSizeSurcharge : 0);
+        const attributes: Record<string, string> = { Tamanho: size };
+        if (entry.color) attributes.Cor = entry.color;
+        const label = entry.color ? `${size} / ${entry.color}` : size;
+        variants.push(makeVariant(size, label, priceCents, attributes, position));
+      });
+    } else {
+      variants.push(makeVariant('UN', 'Único', basePriceCents, null, 0));
+    }
+
+    return { entry, index, externalId, createdAt, updatedAt, publishedAt, variants };
+  });
+
+  allocateStock(products.flatMap((product) => product.variants));
+  return products;
+}
+
+/**
+ * Stock is spread on purpose: ~8% of variants sold out, ~12% low, the rest
+ * healthy. Exact counts (rather than per-variant rolls) so the inventory screen
+ * always has something to show in each bucket.
+ */
+function allocateStock(variants: readonly BuiltVariant[]): void {
+  const order = shuffle(variants.map((_unused, index) => index));
+  const outOfStock = Math.round(variants.length * 0.08);
+  const lowStock = Math.round(variants.length * 0.12);
+
+  order.forEach((variantIndex, rank) => {
+    const variant = variants[variantIndex];
+    if (rank < outOfStock) variant.stock = 0;
+    else if (rank < outOfStock + lowStock) variant.stock = randInt(1, LOW_STOCK_THRESHOLD);
+    else variant.stock = randInt(6, 60);
+  });
+}
+
+function buildCustomers(): BuiltCustomer[] {
+  const usedNames = new Set<string>();
+  const usedEmails = new Set<string>();
+  const customers: BuiltCustomer[] = [];
+
+  while (customers.length < CUSTOMER_COUNT) {
+    const first = pick(FIRST_NAMES);
+    const surname = pick(SURNAMES);
+    const middle = chance(0.4) ? ` ${pick(SURNAMES)}` : '';
+    const name = `${first}${middle} ${surname}`;
+    if (usedNames.has(name)) continue;
+    usedNames.add(name);
+
+    const localBase = weightedPick([
+      [`${slug(first)}.${slug(surname)}`, 5],
+      [`${slug(first)}${slug(surname)}`, 3],
+      [`${slug(first)}.${slug(surname)}${randInt(70, 99)}`, 2],
+      [`${slug(first)}${randInt(1, 899)}`, 1],
+    ] as const);
+
+    const domain = weightedPick(EMAIL_DOMAINS);
+    let email = `${localBase}@${domain}`;
+    let attempt = 2;
+    while (usedEmails.has(email)) {
+      email = `${localBase}${attempt}@${domain}`;
+      attempt += 1;
+    }
+    usedEmails.add(email);
+
+    const location = weightedPick(LOCATION_TABLE);
+
+    customers.push({
+      index: customers.length,
+      externalId: `demo-c-${String(customers.length + 1).padStart(3, '0')}`,
+      name,
+      email,
+      phone: phoneFor(location.ddd),
+      document: chance(0.55) ? cpf() : null,
+      acceptsMarketing: chance(0.65),
+      location,
+      // Skewed low: most people buy once or twice, a handful come back often.
+      loyalty: 1 + rand() ** 2.2 * 9,
+      firstOrderAt: null,
+      lastOrderAt: null,
+      createdAt: NOW,
+    });
+  }
+
+  return customers;
+}
+
+const PAYMENT_GATEWAYS: Record<string, WeightedEntries<string>> = {
+  pix: [
+    ['Mercado Pago', 5],
+    ['Pagar.me', 3],
+    ['PagSeguro', 2],
+  ] as const,
+  credit_card: [
+    ['Mercado Pago', 4],
+    ['PagSeguro', 3],
+    ['Pagar.me', 2],
+    ['Cielo', 1],
+  ] as const,
+  boleto: [
+    ['Mercado Pago', 3],
+    ['PagSeguro', 2],
+  ] as const,
+};
+
+const SHIPPING_METHODS: WeightedEntries<string> = [
+  ['Correios PAC', 8],
+  ['Correios SEDEX', 5],
+  ['Jadlog .Package', 3],
+  ['Correios Mini Envios', 2],
+] as const;
+
+function trackingCode(): string {
+  return `${pick(['OM', 'PB', 'NL', 'JZ', 'OF'])}${randInt(100000000, 999999999)}BR`;
+}
+
+type OrderOutcome = 'PAID_CLOSED' | 'PAID_PREPARING' | 'PENDING' | 'CANCELLED' | 'REFUNDED';
+
+const OUTCOME_MIX: readonly (readonly [OrderOutcome, number])[] = [
+  ['PAID_CLOSED', 0.78],
+  ['PAID_PREPARING', 0.09],
+  ['PENDING', 0.07],
+  ['CANCELLED', 0.04],
+  ['REFUNDED', 0.02],
+] as const;
+
+/**
+ * Exact counts rather than a per-order roll, drawn from a stream of their own.
+ *
+ * The growth curve is calibrated by generating the order book several times and
+ * keeping the closest match. If the status of each order were rolled from the
+ * main stream, that search would quietly select for books with more cancelled
+ * and unpaid orders in the earlier window — the mix would drift well away from
+ * the one asked for. Pinning the plan to its own seed keeps it out of the search.
+ */
+function buildOutcomePlan(): OrderOutcome[] {
+  const previousStream = rand;
+  resetStream(LIFECYCLE_SEED);
+
+  const plan: OrderOutcome[] = [];
+  OUTCOME_MIX.forEach(([outcome, share], index) => {
+    const count =
+      index === OUTCOME_MIX.length - 1
+        ? ORDER_COUNT - plan.length
+        : Math.round(share * ORDER_COUNT);
+    for (let n = 0; n < count; n += 1) plan.push(outcome);
+  });
+
+  const shuffled = shuffle(plan);
+  rand = previousStream;
+  return shuffled;
+}
+
+function buildOrders(
+  products: readonly BuiltProduct[],
+  customers: BuiltCustomer[],
+  targetGrowth: number,
+): BuiltOrder[] {
+  resetStream(ORDERS_SEED);
+  for (const customer of customers) {
+    customer.firstOrderAt = null;
+    customer.lastOrderAt = null;
+  }
+
+  const sellable = products.filter(
+    (product) => product.entry.status === 'ACTIVE' && product.entry.popularity > 0,
+  );
+  const productTable: WeightedEntries<BuiltProduct> = sellable.map(
+    (product) => [product, product.entry.popularity] as const,
+  );
+  const sizeTable: WeightedEntries<number> = [
+    [0, 15],
+    [1, 32],
+    [2, 33],
+    [3, 20],
+  ] as const;
+
+  const dailyCounts = buildDailyOrderCounts(targetGrowth);
+  const outcomePlan = buildOutcomePlan();
+  const orders: BuiltOrder[] = [];
+  const buyers: number[] = [];
+  let newCustomerCursor = 0;
+  let orderNumber = 1000;
+
+  for (let day = 0; day < WINDOW_DAYS; day += 1) {
+    for (let n = 0; n < dailyCounts[day]; n += 1) {
+      const placedAt = placedAtFor(day);
+      const sequence = orders.length;
+
+      // --- who bought ----------------------------------------------------
+      // New sign-ups are consumed in step with order volume, so every window of
+      // the dashboard shows both new and returning customers.
+      const targetNewCustomers = Math.min(
+        CUSTOMER_COUNT,
+        Math.round(((sequence + 1) / ORDER_COUNT) * CUSTOMER_COUNT),
+      );
+
+      let customer: BuiltCustomer | null = null;
+      let isRepeatPurchase = false;
+
+      if (!chance(GUEST_ORDER_RATE)) {
+        if (newCustomerCursor < targetNewCustomers) {
+          customer = customers[newCustomerCursor];
+          newCustomerCursor += 1;
+          buyers.push(customer.index);
+        } else if (buyers.length > 0) {
+          customer = weightedPick(
+            buyers.map((index) => [customers[index], customers[index].loyalty] as const),
+          );
+          isRepeatPurchase = true;
+        } else if (newCustomerCursor < CUSTOMER_COUNT) {
+          customer = customers[newCustomerCursor];
+          newCustomerCursor += 1;
+          buyers.push(customer.index);
+        }
+      }
+
+      if (customer) {
+        customer.firstOrderAt = customer.firstOrderAt
+          ? earliest(customer.firstOrderAt, placedAt)
+          : placedAt;
+        customer.lastOrderAt = customer.lastOrderAt
+          ? latest([customer.lastOrderAt, placedAt])
+          : placedAt;
+      }
+
+      // --- what they bought ----------------------------------------------
+      const lineCount = weightedPick([
+        [1, 45],
+        [2, 30],
+        [3, 17],
+        [4, 8],
+      ] as const);
+
+      const takenVariants = new Set<string>();
+      const items: Omit<Prisma.OrderItemCreateManyInput, 'orderId'>[] = [];
+      let subtotalCents = 0;
+
+      for (let line = 0; line < lineCount; line += 1) {
+        let variant: BuiltVariant | null = null;
+        for (let attempt = 0; attempt < 8 && !variant; attempt += 1) {
+          const product = weightedPick(productTable);
+          const candidate =
+            product.variants.length > 1
+              ? product.variants[Math.min(weightedPick(sizeTable), product.variants.length - 1)]
+              : product.variants[0];
+          if (!takenVariants.has(candidate.externalId)) variant = candidate;
+        }
+        if (!variant) continue;
+
+        takenVariants.add(variant.externalId);
+        const quantity = weightedPick([
+          [1, 70],
+          [2, 22],
+          [3, 8],
+        ] as const);
+        const lineTotal = variant.priceCents * quantity;
+        subtotalCents += lineTotal;
+
+        items.push({
+          externalId: `demo-oi-${orderNumber}-${line + 1}`,
+          externalProductId: variant.productExternalId,
+          externalVariantId: variant.externalId,
+          name: variant.productName,
+          variantName: variant.name,
+          sku: variant.sku,
+          imageUrl: null,
+          unitPrice: decimal(variant.priceCents),
+          quantity,
+          total: decimal(lineTotal),
+          createdAt: placedAt,
+          updatedAt: placedAt,
+        });
+      }
+
+      if (items.length === 0) continue;
+
+      // --- money -----------------------------------------------------------
+      const discountCents = chance(0.18)
+        ? Math.round(subtotalCents * (0.05 + rand() * 0.1))
+        : 0;
+      const netCents = subtotalCents - discountCents;
+      const shippingCents =
+        netCents >= 19900
+          ? 0
+          : weightedPick([
+              [0, 1],
+              [1290, 2],
+              [1690, 3],
+              [1990, 4],
+              [2290, 3],
+              [2490, 2],
+              [2990, 1],
+            ] as const);
+      const totalCents = netCents + shippingCents;
+
+      // --- lifecycle -------------------------------------------------------
+      const ageDays = (NOW.getTime() - placedAt.getTime()) / DAY_MS;
+      let outcome = outcomePlan[sequence] ?? 'PAID_CLOSED';
+
+      // An order placed two days ago has not been delivered yet.
+      if ((outcome === 'PAID_CLOSED' || outcome === 'REFUNDED') && ageDays < 2.5 && chance(0.6)) {
+        outcome = 'PAID_PREPARING';
+      }
+
+      const paymentMethod =
+        outcome === 'PENDING'
+          ? weightedPick([
+              ['boleto', 6],
+              ['pix', 4],
+            ] as const)
+          : weightedPick([
+              ['pix', 46],
+              ['credit_card', 40],
+              ['boleto', 14],
+            ] as const);
+      const gateway = weightedPick(PAYMENT_GATEWAYS[paymentMethod]);
+
+      const paidAt =
+        outcome === 'PENDING' || outcome === 'CANCELLED'
+          ? null
+          : earliest(
+              paymentMethod === 'boleto'
+                ? addHours(placedAt, randInt(4, 48))
+                : addHours(placedAt, randInt(0, 2) + rand()),
+              NOW,
+            );
+
+      let status: OrderStatus = 'OPEN';
+      let paymentStatus: PaymentStatus = 'PENDING';
+      let fulfillmentStatus: FulfillmentStatus = 'UNPACKED';
+      let closedAt: Date | null = null;
+      let cancelledAt: Date | null = null;
+      let trackingNumber: string | null = null;
+
+      if (outcome === 'PAID_CLOSED' || outcome === 'REFUNDED') {
+        const paid = paidAt ?? placedAt;
+        const delivered = addDays(paid, randInt(3, 11));
+        status = 'CLOSED';
+        paymentStatus = outcome === 'REFUNDED' ? 'REFUNDED' : 'PAID';
+        trackingNumber = trackingCode();
+
+        if (delivered.getTime() > NOW.getTime()) {
+          fulfillmentStatus = 'SHIPPED';
+          closedAt = new Date(
+            Math.max(NOW.getTime() - randInt(1, 36) * HOUR_MS, paid.getTime() + HOUR_MS),
+          );
+        } else {
+          fulfillmentStatus = 'DELIVERED';
+          closedAt = delivered;
+        }
+        closedAt = earliest(closedAt, NOW);
+      } else if (outcome === 'PAID_PREPARING') {
+        status = 'OPEN';
+        paymentStatus = 'PAID';
+        fulfillmentStatus = weightedPick([
+          ['UNPACKED', 3],
+          ['PACKED', 3],
+          ['UNSHIPPED', 2],
+          ['PARTIALLY_FULFILLED', 1],
+        ] as const);
+      } else if (outcome === 'PENDING') {
+        status = 'OPEN';
+        paymentStatus = 'PENDING';
+        fulfillmentStatus = 'UNPACKED';
+      } else {
+        status = 'CANCELLED';
+        paymentStatus = 'VOIDED';
+        fulfillmentStatus = 'UNPACKED';
+        cancelledAt = earliest(addHours(placedAt, randInt(1, 72)), NOW);
+      }
+
+      const guestFirst = pick(FIRST_NAMES);
+      const guestLast = pick(SURNAMES);
+      const location = customer ? customer.location : weightedPick(LOCATION_TABLE);
+      const contactName = customer ? customer.name : `${guestFirst} ${guestLast}`;
+      const contactEmail = customer
+        ? customer.email
+        : `${slug(guestFirst)}.${slug(guestLast)}${randInt(10, 99)}@${weightedPick(EMAIL_DOMAINS)}`;
+      const contactPhone = customer ? customer.phone : phoneFor(location.ddd);
+
+      const touchedAt = latest(
+        [placedAt, paidAt, cancelledAt, closedAt].filter((date): date is Date => date !== null),
+      );
+      const externalId = `demo-o-${orderNumber}`;
+      const row: Prisma.OrderCreateManyInput = {
+        storeId: '', // filled in once the demo store id is known
+        externalId,
+        number: orderNumber,
+        customerId: null, // filled in after customers are inserted
+        contactName,
+        contactEmail,
+        contactPhone,
+        status,
+        paymentStatus,
+        fulfillmentStatus,
+        subtotal: decimal(subtotalCents),
+        discount: decimal(discountCents),
+        shipping: decimal(shippingCents),
+        tax: '0.00',
+        total: decimal(totalCents),
+        currency: 'BRL',
+        gateway,
+        paymentMethod,
+        shippingMethod:
+          shippingCents === 0 && netCents < 19900
+            ? 'Retirada na loja'
+            : weightedPick(SHIPPING_METHODS),
+        shippingCity: location.city,
+        shippingState: location.state,
+        shippingZip: zipFor(location.zipHead),
+        shippingCountry: 'BR',
+        trackingNumber,
+        placedAt,
+        paidAt,
+        cancelledAt,
+        closedAt,
+        externalCreatedAt: placedAt,
+        externalUpdatedAt: touchedAt,
+        createdAt: placedAt,
+        updatedAt: touchedAt,
+      };
+
+      orders.push({
+        externalId,
+        customerIndex: customer ? customer.index : null,
+        row,
+        items,
+        placedAt,
+        totalCents,
+        countsAsRevenue: isRevenueOrder({ status, paymentStatus }),
+        isRepeatPurchase,
+      });
+
+      orderNumber += 1;
+    }
+  }
+
+  // Registration always precedes the first purchase; people who never bought
+  // still signed up at some point in the window.
+  for (const customer of customers) {
+    customer.createdAt = customer.firstOrderAt
+      ? addDays(customer.firstOrderAt, -randInt(0, 12))
+      : daysAgo(randInt(1, WINDOW_DAYS));
+    if (customer.createdAt.getTime() > NOW.getTime()) customer.createdAt = NOW;
+  }
+
+  return orders;
+}
+
+/** Revenue orders in a window expressed in days before now: (30, 0) = last 30 days. */
+function revenueOrdersBetween(
+  orders: readonly BuiltOrder[],
+  fromDaysAgo: number,
+  toDaysAgo: number,
+): BuiltOrder[] {
+  return orders.filter((order) => {
+    if (!order.countsAsRevenue) return false;
+    const age = (NOW.getTime() - order.placedAt.getTime()) / DAY_MS;
+    return age >= toDaysAgo && age < fromDaysAgo;
+  });
+}
+
+const sumTotals = (orders: readonly BuiltOrder[]): number =>
+  orders.reduce((acc, order) => acc + order.totalCents, 0);
+
+interface GrowthSample {
+  revenue: number;
+  orders: number;
+}
+
+function realizedGrowth(orders: readonly BuiltOrder[]): GrowthSample {
+  const current = revenueOrdersBetween(orders, 30, 0);
+  const previous = revenueOrdersBetween(orders, 60, 30);
+  const previousRevenue = sumTotals(previous);
+
+  return {
+    revenue: previousRevenue === 0 ? 0 : sumTotals(current) / previousRevenue,
+    orders: previous.length === 0 ? 0 : current.length / previous.length,
+  };
+}
+
+/** Revenue is what the headline shows; order count is kept close so AOV stays sane. */
+function calibrationError(sample: GrowthSample): number {
+  return (
+    Math.abs(sample.revenue - TARGET_MONTHLY_GROWTH) +
+    0.6 * Math.abs(sample.orders - TARGET_MONTHLY_GROWTH)
+  );
+}
+
+/**
+ * Shaping the daily order *counts* to +35% is not enough: integer allocation,
+ * the payment-status draw and the spread of order values all move the figure the
+ * dashboard actually displays. Worse, nudging the curve reshuffles every draw
+ * downstream, so the realized growth is a jagged function of the target and a
+ * proportional correction just oscillates.
+ *
+ * So the curve is swept instead: generate the whole order book at each candidate
+ * shape and keep the one whose realized revenue growth lands closest to target,
+ * preferring the gentlest curve among near-ties. Each pass restarts the stream,
+ * so the winner is fully reproducible.
+ */
+function buildCalibratedOrders(
+  products: readonly BuiltProduct[],
+  customers: BuiltCustomer[],
+): BuiltOrder[] {
+  const debug = Boolean(process.env.SEED_DEBUG);
+  let bestError = Number.POSITIVE_INFINITY;
+  let bestCurve = TARGET_MONTHLY_GROWTH;
+  let found = false;
+
+  const evaluate = (curve: number): number => {
+    const orders = buildOrders(products, customers, curve);
+    const growth = realizedGrowth(orders);
+    const error = calibrationError(growth);
+
+    if (debug) {
+      console.log(
+        `  [calibration] curve=${curve.toFixed(3)} revenue=${growth.revenue.toFixed(4)} orders=${growth.orders.toFixed(4)} error=${error.toFixed(4)}`,
+      );
+    }
+
+    if (error < bestError) {
+      bestError = error;
+      bestCurve = curve;
+      found = true;
+    }
+    return error;
+  };
+
+  // Coarse pass to find the region, then a fine pass around it.
+  for (let curve = 1.1; curve <= 2.0 + 1e-9 && bestError > 0.01; curve += 0.05) {
+    evaluate(curve);
+  }
+  const anchor = bestCurve;
+  for (let step = -9; step <= 9 && bestError > 0.01; step += 1) {
+    const curve = anchor + step * 0.005;
+    if (step !== 0 && curve >= 1.05) evaluate(curve);
+  }
+
+  if (debug) {
+    console.log(`  [calibration] chose curve=${bestCurve.toFixed(3)} error=${bestError.toFixed(4)}`);
+  }
+
+  // Rebuild the winner last, so the customer timestamps match the orders kept.
+  return found ? buildOrders(products, customers, bestCurve) : [];
+}
+
+// ---------------------------------------------------------------------------
+// Persistence
+// ---------------------------------------------------------------------------
+
+const CHUNK_SIZE = 400;
+
+async function createInChunks<T>(rows: readonly T[], run: (chunk: T[]) => Promise<unknown>) {
+  for (let index = 0; index < rows.length; index += CHUNK_SIZE) {
+    await run(rows.slice(index, index + CHUNK_SIZE));
+  }
+}
+
+async function seedAdminUser(): Promise<void> {
+  const passwordHash = await hash(ADMIN_PASSWORD, 12);
+  await prisma.user.upsert({
+    where: { email: ADMIN_EMAIL },
+    update: { passwordHash, name: ADMIN_NAME, isActive: true },
+    create: { email: ADMIN_EMAIL, passwordHash, name: ADMIN_NAME, role: 'OWNER' },
+  });
+}
+
+async function seedDemoStore(): Promise<{ id: string }> {
+  const store = await prisma.store.upsert({
+    where: {
+      platform_externalId: { platform: 'NUVEMSHOP', externalId: DEMO_EXTERNAL_ID },
+    },
+    update: {
+      name: STORE_NAME,
+      domain: STORE_DOMAIN,
+      email: 'contato@lojafolharainha.com.br',
+      currency: 'BRL',
+      country: 'BR',
+      timezone: 'America/Sao_Paulo',
+      language: 'pt',
+      lowStockThreshold: LOW_STOCK_THRESHOLD,
+      isDemo: true,
+      lastSyncedAt: NOW,
+    },
+    create: {
+      platform: 'NUVEMSHOP',
+      externalId: DEMO_EXTERNAL_ID,
+      name: STORE_NAME,
+      domain: STORE_DOMAIN,
+      email: 'contato@lojafolharainha.com.br',
+      currency: 'BRL',
+      country: 'BR',
+      timezone: 'America/Sao_Paulo',
+      language: 'pt',
+      lowStockThreshold: LOW_STOCK_THRESHOLD,
+      isDemo: true,
+      lastSyncedAt: NOW,
+    },
+  });
+
+  // Belt and braces: nothing below may run against a real store.
+  if (store.externalId !== DEMO_EXTERNAL_ID || !store.isDemo) {
+    throw new Error('Refusing to seed: resolved store is not the demo store.');
+  }
+
+  return { id: store.id };
+}
+
+async function wipeDemoData(storeId: string): Promise<void> {
+  // Orders cascade into their items, products into their variants.
+  await prisma.order.deleteMany({ where: { storeId } });
+  await prisma.customer.deleteMany({ where: { storeId } });
+  await prisma.product.deleteMany({ where: { storeId } });
+  await prisma.syncRun.deleteMany({ where: { storeId } });
+  await prisma.webhookEvent.deleteMany({ where: { storeId } });
+  // The demo store is not really connected to anything.
+  await prisma.storeConnection.deleteMany({ where: { storeId } });
+}
+
+interface CatalogIds {
+  productIdByExternalId: Map<string, string>;
+  variantIdByExternalId: Map<string, string>;
+}
+
+async function persistCatalog(
+  storeId: string,
+  products: readonly BuiltProduct[],
+): Promise<CatalogIds> {
+  const productRows: Prisma.ProductCreateManyInput[] = products.map((product) => ({
+    storeId,
+    externalId: product.externalId,
+    name: product.entry.name,
+    description: `${product.entry.tagline} ${CATEGORY_BLURB[product.entry.category]}`,
+    handle: slug(product.entry.name),
+    status: product.entry.status,
+    brand: 'Folha Rainha',
+    tags: product.entry.tags,
+    categories: [product.entry.category],
+    imageUrl: product.entry.imageUrl,
+    images: product.entry.images,
+    publishedAt: product.publishedAt,
+    externalCreatedAt: product.createdAt,
+    externalUpdatedAt: product.updatedAt,
+    createdAt: product.createdAt,
+    updatedAt: product.updatedAt,
+  }));
+
+  await createInChunks(productRows, (chunk) => prisma.product.createMany({ data: chunk }));
+
+  const stored = await prisma.product.findMany({
+    where: { storeId },
+    select: { id: true, externalId: true },
+  });
+  const productIdByExternalId = new Map(stored.map((row) => [row.externalId, row.id]));
+
+  const variantRows: Prisma.ProductVariantCreateManyInput[] = products.flatMap((product) => {
+    const productId = productIdByExternalId.get(product.externalId);
+    if (!productId) throw new Error(`Missing inserted product ${product.externalId}`);
+
+    return product.variants.map((variant) => ({
+      productId,
+      externalId: variant.externalId,
+      name: variant.name,
+      sku: variant.sku,
+      barcode: null,
+      price: decimal(variant.priceCents),
+      compareAtPrice: variant.compareAtCents === null ? null : decimal(variant.compareAtCents),
+      costPrice: decimal(variant.costCents),
+      stock: variant.stock,
+      stockManaged: true,
+      weight: kilos(variant.weightKg),
+      position: variant.position,
+      attributes: variant.attributes ?? Prisma.DbNull,
+      externalCreatedAt: variant.createdAt,
+      externalUpdatedAt: variant.updatedAt,
+      createdAt: variant.createdAt,
+      updatedAt: variant.updatedAt,
+    }));
+  });
+
+  await createInChunks(variantRows, (chunk) => prisma.productVariant.createMany({ data: chunk }));
+
+  const storedVariants = await prisma.productVariant.findMany({
+    where: { product: { storeId } },
+    select: { id: true, externalId: true },
+  });
+
+  return {
+    productIdByExternalId,
+    variantIdByExternalId: new Map(storedVariants.map((row) => [row.externalId, row.id])),
+  };
+}
+
+async function persistCustomers(
+  storeId: string,
+  customers: readonly BuiltCustomer[],
+): Promise<Map<number, string>> {
+  const rows: Prisma.CustomerCreateManyInput[] = customers.map((customer) => ({
+    storeId,
+    externalId: customer.externalId,
+    name: customer.name,
+    email: customer.email,
+    phone: customer.phone,
+    document: customer.document,
+    note: null,
+    acceptsMarketing: customer.acceptsMarketing,
+    isActive: true,
+    city: customer.location.city,
+    state: customer.location.state,
+    country: 'BR',
+    externalCreatedAt: customer.createdAt,
+    externalUpdatedAt: customer.lastOrderAt ?? customer.createdAt,
+    createdAt: customer.createdAt,
+    updatedAt: customer.lastOrderAt ?? customer.createdAt,
+  }));
+
+  await createInChunks(rows, (chunk) => prisma.customer.createMany({ data: chunk }));
+
+  const stored = await prisma.customer.findMany({
+    where: { storeId },
+    select: { id: true, externalId: true },
+  });
+  const idByExternalId = new Map(stored.map((row) => [row.externalId, row.id]));
+
+  const byIndex = new Map<number, string>();
+  for (const customer of customers) {
+    const id = idByExternalId.get(customer.externalId);
+    if (!id) throw new Error(`Missing inserted customer ${customer.externalId}`);
+    byIndex.set(customer.index, id);
+  }
+  return byIndex;
+}
+
+async function persistOrders(
+  storeId: string,
+  orders: readonly BuiltOrder[],
+  customerIdByIndex: Map<number, string>,
+  productIdByExternalId: Map<string, string>,
+  variantIdByExternalId: Map<string, string>,
+): Promise<number> {
+  const orderRows: Prisma.OrderCreateManyInput[] = orders.map((order) => ({
+    ...order.row,
+    storeId,
+    customerId: order.customerIndex === null ? null : customerIdByIndex.get(order.customerIndex),
+  }));
+
+  await createInChunks(orderRows, (chunk) => prisma.order.createMany({ data: chunk }));
+
+  const stored = await prisma.order.findMany({
+    where: { storeId },
+    select: { id: true, externalId: true },
+  });
+  const orderIdByExternalId = new Map(stored.map((row) => [row.externalId, row.id]));
+
+  const itemRows: Prisma.OrderItemCreateManyInput[] = [];
+  for (const order of orders) {
+    const orderId = orderIdByExternalId.get(order.externalId);
+    if (!orderId) throw new Error(`Missing inserted order ${order.externalId}`);
+
+    for (const item of order.items) {
+      itemRows.push({
+        ...item,
+        orderId,
+        productId: productIdByExternalId.get(item.externalProductId ?? '') ?? null,
+        variantId: variantIdByExternalId.get(item.externalVariantId ?? '') ?? null,
+      });
+    }
+  }
+
+  await createInChunks(itemRows, (chunk) => prisma.orderItem.createMany({ data: chunk }));
+  return itemRows.length;
+}
+
+// ---------------------------------------------------------------------------
+// Report
+// ---------------------------------------------------------------------------
+
+function report(
+  products: readonly BuiltProduct[],
+  customers: readonly BuiltCustomer[],
+  orders: readonly BuiltOrder[],
+  itemCount: number,
+): void {
+  const variants = products.flatMap((product) => product.variants);
+  const revenueOrders = orders.filter((order) => order.countsAsRevenue);
+  const revenueCents = revenueOrders.reduce((acc, order) => acc + order.totalCents, 0);
+
+  const last30 = sumTotals(revenueOrdersBetween(orders, 30, 0));
+  const previous30 = sumTotals(revenueOrdersBetween(orders, 60, 30));
+  const growth = previous30 === 0 ? 0 : ((last30 - previous30) / previous30) * 100;
+
+  const buyers = new Set(
+    orders.map((order) => order.customerIndex).filter((index): index is number => index !== null),
+  );
+  const repeatOrders = orders.filter((order) => order.isRepeatPurchase).length;
+  const guestOrders = orders.filter((order) => order.customerIndex === null).length;
+
+  const outOfStock = variants.filter((variant) => variant.stock === 0).length;
+  const lowStock = variants.filter(
+    (variant) => variant.stock > 0 && variant.stock <= LOW_STOCK_THRESHOLD,
+  ).length;
+
+  const byStatus = (status: string): number =>
+    products.filter((product) => product.entry.status === status).length;
+
+  const percent = (part: number, whole: number): string =>
+    `${((part / whole) * 100).toFixed(1)}%`;
+
+  const line = (label: string, value: string): void => {
+    console.log(`  ${label.padEnd(32, ' ')} ${value}`);
+  };
+
+  console.log('');
+  console.log('  Loja Folha Rainha — dados de demonstração');
+  console.log('  ' + '-'.repeat(58));
+  line(
+    'Produtos',
+    `${products.length} (${byStatus('ACTIVE')} ativos, ${byStatus('DRAFT')} rascunhos, ${byStatus('ARCHIVED')} arquivados)`,
+  );
+  line('Variantes', `${variants.length} (${outOfStock} esgotadas, ${lowStock} com estoque baixo)`);
+  line('Clientes', `${customers.length} (${buyers.size} com pelo menos um pedido)`);
+  line('Pedidos', `${orders.length} em ${WINDOW_DAYS} dias`);
+  line('Itens de pedido', `${itemCount}`);
+  console.log('  ' + '-'.repeat(58));
+  line(
+    'Pedidos válidos (receita)',
+    `${revenueOrders.length} (${percent(revenueOrders.length, orders.length)})`,
+  );
+  line('Faturamento total', brl.format(revenueCents / 100));
+  line('Ticket médio', brl.format(revenueCents / Math.max(revenueOrders.length, 1) / 100));
+  line('Últimos 30 dias', brl.format(last30 / 100));
+  line('30 dias anteriores', brl.format(previous30 / 100));
+  line('Crescimento', `${growth >= 0 ? '+' : ''}${growth.toFixed(1)}%`);
+  line(
+    'Pedidos de clientes recorrentes',
+    `${repeatOrders} (${percent(repeatOrders, orders.length)})`,
+  );
+  line('Pedidos sem cadastro', `${guestOrders} (${percent(guestOrders, orders.length)})`);
+  console.log('  ' + '-'.repeat(58));
+  line('Login', ADMIN_EMAIL);
+  line('Senha', ADMIN_PASSWORD);
+  console.log('');
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+async function main(): Promise<void> {
+  const startedAt = Date.now();
+
+  await seedAdminUser();
+  const store = await seedDemoStore();
+  await wipeDemoData(store.id);
+
+  const products = buildCatalog();
+  const customers = buildCustomers();
+  const orders = buildCalibratedOrders(products, customers);
+
+  const { productIdByExternalId, variantIdByExternalId } = await persistCatalog(
+    store.id,
+    products,
+  );
+  const customerIdByIndex = await persistCustomers(store.id, customers);
+  const itemCount = await persistOrders(
+    store.id,
+    orders,
+    customerIdByIndex,
+    productIdByExternalId,
+    variantIdByExternalId,
+  );
+
+  report(products, customers, orders, itemCount);
+  console.log(`  Concluído em ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
+  console.log('');
+}
+
+main()
+  .then(async () => {
+    await prisma.$disconnect();
+  })
+  .catch(async (error: unknown) => {
+    console.error('Seed failed:', error);
+    await prisma.$disconnect();
+    process.exit(1);
+  });

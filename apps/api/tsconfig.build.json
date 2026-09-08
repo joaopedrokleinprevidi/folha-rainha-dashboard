@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "./src",
+    "outDir": "./dist",
+    // nest-cli deletes dist/ before every build. With incremental builds on,
+    // the leftover .tsbuildinfo then reports the outputs as up to date and tsc
+    // emits nothing at all, leaving an empty dist and a green exit code.
+    "incremental": false
+  },
+  "include": ["src/**/*"],
+  "exclude": ["node_modules", "dist", "test", "prisma", "**/*.spec.ts"]
+}

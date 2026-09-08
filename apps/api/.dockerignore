@@ -1,0 +1,65 @@
+# Exclusões do build da imagem da API.
+#
+# ONDE ESTE ARQUIVO É LIDO
+# O build usa o contexto na RAIZ do repositório
+# (docker build -f apps/api/Dockerfile .), e o Docker lê o .dockerignore do
+# CONTEXTO — não o da pasta do Dockerfile. Para que estas regras valham, use
+# uma das duas opções:
+#
+#   a) BuildKit (padrão no Docker moderno): copie este arquivo para
+#      apps/api/Dockerfile.dockerignore — o BuildKit procura
+#      <dockerfile>.dockerignore antes do arquivo do contexto;
+#   b) copie-o para a raiz do repositório como .dockerignore.
+#
+# Sem nenhuma das duas o build continua CORRETO: o Dockerfile copia caminhos
+# explícitos e nunca o contexto inteiro. O que se perde é tempo — sem estas
+# regras, o daemon recebe node_modules/ e .next/ antes de começar.
+#
+# Os caminhos abaixo são relativos à RAIZ do repositório.
+
+# --- Dependências: a imagem instala as suas, a partir do lockfile ----------
+**/node_modules
+
+# --- Artefatos de build ---------------------------------------------------
+**/dist
+**/build
+**/.next
+**/out
+**/coverage
+**/*.tsbuildinfo
+apps/api/generated
+apps/api/prisma/*.db
+
+# --- Segredos e ambiente --------------------------------------------------
+# O contêiner recebe tudo por -e / --env-file. Nenhum .env entra na imagem.
+**/.env
+**/.env.*
+!**/.env.example
+
+# --- Git, CI e ferramentas ------------------------------------------------
+.git
+.gitignore
+.github
+**/.vercel
+**/.idea
+**/.vscode
+**/*.log
+**/npm-debug.log*
+**/.DS_Store
+**/Thumbs.db
+
+# --- O dashboard não entra nesta imagem -----------------------------------
+# Exceto o package.json: `npm ci` valida o lockfile contra todos os workspaces
+# declarados, então o manifesto do @folha/web precisa estar presente.
+apps/web
+!apps/web/package.json
+
+# --- Nada disto muda a imagem ---------------------------------------------
+docs
+assets
+docker-compose.yml
+README.md
+apps/api/test
+apps/api/public
+apps/api/api
+apps/api/vercel.json

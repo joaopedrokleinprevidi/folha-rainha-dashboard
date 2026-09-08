@@ -1,0 +1,456 @@
+// ---------------------------------------------------------------------------
+// Folha Rainha - E-commerce Core schema
+//
+// This schema models OUR domain, not any platform's API. Anything that only
+// makes sense for one platform lives behind externalId + metadata, so a second
+// adapter (Shopify, WooCommerce) can populate the same tables without needing
+// a migration.
+//
+// Uniqueness rule: (storeId, externalId). A Store already pins the platform,
+// so storeId + externalId is globally unambiguous.
+// ---------------------------------------------------------------------------
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// --- Enums -----------------------------------------------------------------
+
+enum Platform {
+  NUVEMSHOP
+  SHOPIFY
+  WOOCOMMERCE
+  MANUAL
+}
+
+enum UserRole {
+  OWNER
+  ADMIN
+  STAFF
+}
+
+enum ConnectionStatus {
+  CONNECTED
+  DISCONNECTED
+  ERROR
+}
+
+enum ProductStatus {
+  ACTIVE
+  DRAFT
+  ARCHIVED
+}
+
+/// Lifecycle of the order itself, independent of money or logistics.
+enum OrderStatus {
+  OPEN
+  CLOSED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  PENDING
+  AUTHORIZED
+  PAID
+  PARTIALLY_PAID
+  PARTIALLY_REFUNDED
+  REFUNDED
+  VOIDED
+  ABANDONED
+  UNKNOWN
+}
+
+enum FulfillmentStatus {
+  UNPACKED
+  PARTIALLY_PACKED
+  PACKED
+  UNSHIPPED
+  PARTIALLY_FULFILLED
+  FULFILLED
+  SHIPPED
+  DELIVERED
+  UNKNOWN
+}
+
+enum SyncTrigger {
+  INITIAL
+  MANUAL
+  WEBHOOK
+  SCHEDULED
+}
+
+enum SyncStatus {
+  RUNNING
+  SUCCESS
+  PARTIAL
+  FAILED
+}
+
+enum WebhookStatus {
+  RECEIVED
+  PROCESSED
+  IGNORED
+  FAILED
+}
+
+// --- Identity --------------------------------------------------------------
+
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  name         String
+  role         UserRole  @default(OWNER)
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@map("users")
+}
+
+// --- Store & connection ----------------------------------------------------
+
+model Store {
+  id       String   @id @default(cuid())
+  platform Platform
+
+  /// The store id on the source platform (Nuvemshop returns it as user_id).
+  externalId String
+
+  name     String
+  domain   String?
+  email    String?
+  currency String  @default("BRL")
+  country  String  @default("BR")
+  timezone String  @default("America/Sao_Paulo")
+  language String  @default("pt")
+  logoUrl  String?
+
+  /// Stock at or below this value is flagged "low" in the inventory views.
+  lowStockThreshold Int @default(5)
+
+  /// True while the store holds generated demo data. The UI badges it so that
+  /// seeded numbers are never mistaken for real sales.
+  isDemo Boolean @default(false)
+
+  lastSyncedAt DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  connection StoreConnection?
+  products   Product[]
+  customers  Customer[]
+  orders     Order[]
+  syncRuns   SyncRun[]
+  webhooks   WebhookEvent[]
+
+  @@unique([platform, externalId])
+  @@map("stores")
+}
+
+/// Credentials live in their own table so that Store can be selected freely
+/// without any risk of a token reaching a response body.
+model StoreConnection {
+  id      String @id @default(cuid())
+  storeId String @unique
+  store   Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  platform Platform
+
+  /// AES-256-GCM ciphertext. Never returned by the API - see CryptoService.
+  accessTokenCipher String
+  scope             String?
+
+  /// Platform-side account identifier returned by the OAuth exchange.
+  externalUserId String?
+
+  status         ConnectionStatus @default(CONNECTED)
+  lastError      String?
+  connectedAt    DateTime         @default(now())
+  disconnectedAt DateTime?
+
+  metadata Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("store_connections")
+}
+
+/// Single-use CSRF state for the OAuth handshake.
+model OAuthState {
+  id         String    @id @default(cuid())
+  state      String    @unique
+  platform   Platform
+  redirectTo String?
+  consumedAt DateTime?
+  expiresAt  DateTime
+  createdAt  DateTime  @default(now())
+
+  @@map("oauth_states")
+}
+
+// --- Catalog ---------------------------------------------------------------
+
+model Product {
+  id         String @id @default(cuid())
+  storeId    String
+  store      Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  externalId String
+
+  name        String
+  description String?       @db.Text
+  handle      String?
+  status      ProductStatus @default(ACTIVE)
+  brand       String?
+  tags        String[]      @default([])
+  categories  String[]      @default([])
+
+  imageUrl String?
+  images   String[] @default([])
+
+  publishedAt       DateTime?
+  externalCreatedAt DateTime?
+  externalUpdatedAt DateTime?
+
+  metadata Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  variants   ProductVariant[]
+  orderItems OrderItem[]
+
+  @@unique([storeId, externalId])
+  @@index([storeId, status])
+  @@index([storeId, name])
+  @@map("products")
+}
+
+model ProductVariant {
+  id         String  @id @default(cuid())
+  productId  String
+  product    Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  externalId String
+
+  /// Human label built from the variant's option values, e.g. "P / Verde".
+  name    String?
+  sku     String?
+  barcode String?
+
+  /// Effective selling price. When the platform exposes a promotional price,
+  /// price holds the promo and compareAtPrice the original.
+  price          Decimal  @db.Decimal(12, 2)
+  compareAtPrice Decimal? @db.Decimal(12, 2)
+
+  /// Cost of goods. May come from the platform or be entered by the operator;
+  /// it is what makes future margin analysis possible.
+  costPrice Decimal? @db.Decimal(12, 2)
+
+  /// Null means the platform does not track stock for this variant.
+  stock        Int?
+  stockManaged Boolean  @default(true)
+  weight       Decimal? @db.Decimal(10, 3)
+
+  position   Int   @default(0)
+  attributes Json?
+
+  externalCreatedAt DateTime?
+  externalUpdatedAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  orderItems OrderItem[]
+
+  @@unique([productId, externalId])
+  @@index([sku])
+  @@map("product_variants")
+}
+
+// --- People ----------------------------------------------------------------
+
+model Customer {
+  id         String @id @default(cuid())
+  storeId    String
+  store      Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  externalId String
+
+  name     String
+  email    String?
+  phone    String?
+  document String?
+  note     String?
+
+  acceptsMarketing Boolean @default(false)
+  isActive         Boolean @default(true)
+
+  city    String?
+  state   String?
+  country String?
+
+  externalCreatedAt DateTime?
+  externalUpdatedAt DateTime?
+
+  metadata Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  orders Order[]
+
+  @@unique([storeId, externalId])
+  @@index([storeId, email])
+  @@index([storeId, name])
+  @@map("customers")
+}
+
+// --- Commerce --------------------------------------------------------------
+
+model Order {
+  id         String @id @default(cuid())
+  storeId    String
+  store      Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  externalId String
+
+  /// Store-facing order number (what the customer sees), not our id.
+  number Int
+
+  customerId String?
+  customer   Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  contactName  String?
+  contactEmail String?
+  contactPhone String?
+
+  status            OrderStatus       @default(OPEN)
+  paymentStatus     PaymentStatus     @default(UNKNOWN)
+  fulfillmentStatus FulfillmentStatus @default(UNKNOWN)
+
+  subtotal Decimal @db.Decimal(12, 2)
+  discount Decimal @default(0) @db.Decimal(12, 2)
+  shipping Decimal @default(0) @db.Decimal(12, 2)
+  tax      Decimal @default(0) @db.Decimal(12, 2)
+  total    Decimal @db.Decimal(12, 2)
+  currency String  @default("BRL")
+
+  gateway         String?
+  paymentMethod   String?
+  shippingMethod  String?
+  shippingCity    String?
+  shippingState   String?
+  shippingZip     String?
+  shippingCountry String?
+  trackingNumber  String?
+
+  /// When the customer actually placed the order - the axis every revenue
+  /// metric is bucketed by.
+  placedAt    DateTime
+  paidAt      DateTime?
+  cancelledAt DateTime?
+  closedAt    DateTime?
+
+  externalCreatedAt DateTime?
+  externalUpdatedAt DateTime?
+
+  metadata Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  items OrderItem[]
+
+  @@unique([storeId, externalId])
+  @@index([storeId, placedAt])
+  @@index([storeId, paymentStatus, placedAt])
+  @@index([storeId, number])
+  @@map("orders")
+}
+
+model OrderItem {
+  id      String @id @default(cuid())
+  orderId String
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  externalId String?
+
+  /// Soft links: the catalog row may not exist yet (or may have been deleted
+  /// upstream), and losing the product must never lose the sale.
+  productId String?
+  product   Product?        @relation(fields: [productId], references: [id], onDelete: SetNull)
+  variantId String?
+  variant   ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+
+  externalProductId String?
+  externalVariantId String?
+
+  /// Denormalised on purpose: this is the historical record of what was sold
+  /// at what price, and it must not change when the catalog changes.
+  name        String
+  variantName String?
+  sku         String?
+  imageUrl    String?
+
+  unitPrice Decimal @db.Decimal(12, 2)
+  quantity  Int
+  total     Decimal @db.Decimal(12, 2)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([orderId])
+  @@index([productId])
+  @@map("order_items")
+}
+
+// --- Operations ------------------------------------------------------------
+
+model SyncRun {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  trigger SyncTrigger
+  status  SyncStatus  @default(RUNNING)
+
+  /// "all" for a full sync, otherwise a single resource name.
+  resource String @default("all")
+
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+
+  /// Per-resource counters: { products: { created, updated, failed }, ... }
+  stats Json?
+  error String? @db.Text
+
+  @@index([storeId, startedAt])
+  @@map("sync_runs")
+}
+
+model WebhookEvent {
+  id      String  @id @default(cuid())
+  storeId String?
+  store   Store?  @relation(fields: [storeId], references: [id], onDelete: SetNull)
+
+  platform   Platform
+  event      String
+  externalId String?
+
+  signatureValid Boolean       @default(false)
+  status         WebhookStatus @default(RECEIVED)
+  error          String?       @db.Text
+
+  payload     Json
+  receivedAt  DateTime  @default(now())
+  processedAt DateTime?
+
+  @@index([storeId, event, receivedAt])
+  @@map("webhook_events")
+}

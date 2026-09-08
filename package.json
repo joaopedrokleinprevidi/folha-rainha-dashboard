@@ -1,0 +1,21 @@
+{
+  "name": "folha-rainha-dashboard",
+  "private": true,
+  "version": "0.1.0",
+  "description": "E-commerce management dashboard. Platform-agnostic core, Nuvemshop as first adapter.",
+  "workspaces": ["apps/*"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "dev": "npm run dev --workspaces --if-present",
+    "dev:api": "npm run dev -w @folha/api",
+    "dev:web": "npm run dev -w @folha/web",
+    "build": "npm run build -w @folha/api && npm run build -w @folha/web",
+    "db:generate": "npm run db:generate -w @folha/api",
+    "db:migrate": "npm run db:migrate -w @folha/api",
+    "db:push": "npm run db:push -w @folha/api",
+    "db:seed": "npm run db:seed -w @folha/api",
+    "db:studio": "npm run db:studio -w @folha/api",
+    "test": "npm run test -w @folha/api",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  }
+}

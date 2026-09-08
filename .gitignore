@@ -1,0 +1,33 @@
+node_modules/
+dist/
+build/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+/assets
+.env
+.env.local
+.env.*.local
+!.env.example
+
+.vercel
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+apps/api/prisma/*.db
+apps/api/generated/
+
+# Playwright MCP scratch output
+.playwright-mcp/
+
+# Your working folder with the source photos (23 MB).
+# Everything the app actually needs was copied into apps/web/public/ (the logo
+# and the 132 catalog photos), so this stays out of history. Delete this line
+# if you do want it versioned — but note that undoing it later is much harder.
+/assets/

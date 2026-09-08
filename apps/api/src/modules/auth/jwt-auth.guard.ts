@@ -7,6 +7,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import type { Request } from 'express';
+import { AuthService } from './auth.service';
 import {
   AuthenticatedUser,
   IS_PUBLIC_KEY,
@@ -26,6 +27,7 @@ export class JwtAuthGuard implements CanActivate {
   constructor(
     private readonly jwt: JwtService,
     private readonly reflector: Reflector,
+    private readonly auth: AuthService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -41,19 +43,24 @@ export class JwtAuthGuard implements CanActivate {
       throw new UnauthorizedException('Sessão não encontrada.');
     }
 
+    let payload: JwtPayload;
     try {
-      const payload = await this.jwt.verifyAsync<JwtPayload>(token);
-      const user: AuthenticatedUser = {
-        id: payload.sub,
-        email: payload.email,
-        name: payload.name,
-        role: payload.role,
-      };
-      (request as Request & { user: AuthenticatedUser }).user = user;
-      return true;
+      payload = await this.jwt.verifyAsync<JwtPayload>(token);
     } catch {
       throw new UnauthorizedException('Sessão inválida ou expirada.');
     }
+
+    // Re-read the user on every request rather than trusting the token's claims.
+    // Tokens live for seven days, so without this, deactivating an account —
+    // the only revocation the system offers — would not actually revoke
+    // anything until the token expired on its own.
+    const user = await this.auth.findById(payload.sub);
+    if (!user) {
+      throw new UnauthorizedException('Usuário inativo ou removido.');
+    }
+
+    (request as Request & { user: AuthenticatedUser }).user = user;
+    return true;
   }
 
   private extractToken(request: Request): string | null {

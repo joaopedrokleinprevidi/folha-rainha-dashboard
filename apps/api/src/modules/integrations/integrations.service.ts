@@ -8,6 +8,7 @@ import {
   forwardRef,
 } from '@nestjs/common';
 import { randomBytes } from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import type {
   ConnectionStatus,
   Platform,
@@ -154,19 +155,34 @@ export class IntegrationsService implements AdapterProvider {
   }
 
   private async statusFor(platform: Platform): Promise<IntegrationStatus> {
-    const store = await this.prisma.store.findFirst({
-      where: { platform },
-      orderBy: { createdAt: 'asc' },
-      select: {
-        id: true,
-        name: true,
-        domain: true,
-        lastSyncedAt: true,
-        connection: {
-          select: { status: true, scope: true, connectedAt: true, lastError: true },
-        },
+    const select = {
+      id: true,
+      name: true,
+      domain: true,
+      lastSyncedAt: true,
+      connection: {
+        select: { status: true, scope: true, connectedAt: true, lastError: true },
       },
-    });
+    } satisfies Prisma.StoreSelect;
+
+    // Resolve by connection state, never by age.
+    //
+    // The seeded demo store is also a NUVEMSHOP row and is older than the real
+    // one, so picking the oldest would keep showing the demo after the operator
+    // connects their account — and would point "Desconectar" at the wrong
+    // store, leaving a live, non-expiring token impossible to revoke from the
+    // UI. A connected store always wins; age only breaks ties among the rest.
+    const store =
+      (await this.prisma.store.findFirst({
+        where: { platform, connection: { status: 'CONNECTED' } },
+        orderBy: { createdAt: 'desc' },
+        select,
+      })) ??
+      (await this.prisma.store.findFirst({
+        where: { platform },
+        orderBy: { createdAt: 'asc' },
+        select,
+      }));
 
     const lastRun = store
       ? await this.prisma.syncRun.findFirst({
@@ -405,13 +421,20 @@ export class IntegrationsService implements AdapterProvider {
 
   /** Keeps every synced row; only the credentials go away. */
   async disconnect(platform: Platform, storeId?: string): Promise<IntegrationStatus[]> {
+    // Same rule as statusFor: without it, "Desconectar" would target the demo
+    // store and silently leave the real store's token live.
     const store = storeId
       ? await this.prisma.store.findUnique({ where: { id: storeId }, select: { id: true } })
-      : await this.prisma.store.findFirst({
-          where: { platform },
-          orderBy: { createdAt: 'asc' },
+      : ((await this.prisma.store.findFirst({
+          where: { platform, connection: { status: 'CONNECTED' } },
+          orderBy: { createdAt: 'desc' },
           select: { id: true },
-        });
+        })) ??
+        (await this.prisma.store.findFirst({
+          where: { platform, connection: { isNot: null } },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true },
+        })));
 
     if (!store) throw new NotFoundException('Nenhuma loja conectada para esta plataforma.');
 

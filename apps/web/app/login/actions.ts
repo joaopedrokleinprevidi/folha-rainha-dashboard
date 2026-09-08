@@ -79,10 +79,18 @@ export async function login(_prevState: LoginState, formData: FormData): Promise
  * Only same-origin paths are accepted, so `?next=` can never be turned into an
  * open redirect by someone crafting a login link.
  */
-function safeInternalPath(value: FormDataEntryValue | null): string {
+/**
+ * Only ever returns a path on this origin.
+ *
+ * Checking for a leading "//" is not enough: browsers normalise a backslash to
+ * a slash in the authority position, so `/\evil.com` is a protocol-relative URL
+ * that would walk the user off-site straight after login. The rule below is the
+ * safe one — the first character must be "/" and the second must be neither
+ * "/" nor "\".
+ */
+export function safeInternalPath(value: FormDataEntryValue | null | undefined): string {
   const path = typeof value === 'string' ? value.trim() : '';
-  if (!path.startsWith('/') || path.startsWith('//') || path.startsWith('/login')) {
-    return '/dashboard';
-  }
+  if (!/^\/[^/\\]/.test(path)) return '/dashboard';
+  if (path.startsWith('/login')) return '/dashboard';
   return path;
 }

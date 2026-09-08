@@ -14,8 +14,8 @@
 export const PLATFORMS = ['NUVEMSHOP', 'SHOPIFY', 'WOOCOMMERCE', 'MANUAL'] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
-export type { PaymentMethodKind } from '../pricing/profit';
-import type { PaymentMethodKind } from '../pricing/profit';
+export type { PaymentMethodKind } from '../../pricing/profit';
+import type { PaymentMethodKind } from '../../pricing/profit';
 
 export const PRODUCT_STATUSES = ['ACTIVE', 'DRAFT', 'ARCHIVED'] as const;
 export type ProductStatus = (typeof PRODUCT_STATUSES)[number];

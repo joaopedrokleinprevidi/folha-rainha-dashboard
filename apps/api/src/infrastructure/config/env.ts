@@ -38,7 +38,13 @@ const envSchema = z.object({
   NUVEMSHOP_API_VERSION: z.string().default('2025-03'),
 
   SEED_ADMIN_EMAIL: z.string().email().default('admin@lojafolharainha.com.br'),
-  SEED_ADMIN_PASSWORD: z.string().min(8).default('folharainha2026'),
+  /**
+   * No default on purpose. A default here is an admin password published in the
+   * repository: a deploy that forgot to set it would hand a working login to
+   * anyone who read the source. The API does not need this value to run — only
+   * the seed does — so the seed is where a missing value must fail loudly.
+   */
+  SEED_ADMIN_PASSWORD: z.string().min(8).optional(),
   SEED_ADMIN_NAME: z.string().default('Administrador'),
 });
 

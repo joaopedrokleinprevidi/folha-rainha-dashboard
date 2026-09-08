@@ -73,7 +73,22 @@ const prisma = new PrismaClient();
 const ADMIN_EMAIL = (process.env.SEED_ADMIN_EMAIL ?? 'admin@lojafolharainha.com.br')
   .toLowerCase()
   .trim();
-const ADMIN_PASSWORD = process.env.SEED_ADMIN_PASSWORD ?? 'folharainha2026';
+/**
+ * Deliberately not defaulted in production: a hard-coded admin password in a
+ * public repo is a working login for anyone who read the source. Local runs
+ * keep a convenience default so `npm run db:seed` just works.
+ */
+const ADMIN_PASSWORD = (() => {
+  const fromEnv = process.env.SEED_ADMIN_PASSWORD;
+  if (fromEnv && fromEnv.length >= 8) return fromEnv;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'SEED_ADMIN_PASSWORD é obrigatória em produção (mínimo 8 caracteres). ' +
+        'Defina-a antes de rodar o seed.',
+    );
+  }
+  return 'folharainha2026';
+})();
 const ADMIN_NAME = process.env.SEED_ADMIN_NAME ?? 'Administrador';
 
 // ---------------------------------------------------------------------------

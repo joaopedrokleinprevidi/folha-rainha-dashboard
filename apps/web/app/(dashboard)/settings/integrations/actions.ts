@@ -44,10 +44,19 @@ export async function connectNuvemshop(): Promise<IntegrationActionResult> {
   redirect(authorizationUrl);
 }
 
-/** Kicks off a manual sync. A run already in flight comes back as a 409. */
+/**
+ * Runs a sync and waits for it. A run already in flight comes back as a 409.
+ *
+ * It used to answer "iniciada, os dados aparecem conforme forem chegando" — a
+ * promise the deployment could not keep. The API is serverless, so the work
+ * started after a 202 died with the response; the pull now happens inside the
+ * request and this returns what actually happened.
+ */
 export async function syncNuvemshop(storeId?: string | null): Promise<IntegrationActionResult> {
+  let run: { syncRunId: string; status: 'SUCCESS' | 'PARTIAL' | 'FAILED' | 'RUNNING' };
+
   try {
-    await apiFetch<{ syncRunId: string }>('/integrations/nuvemshop/sync', {
+    run = await apiFetch<typeof run>('/integrations/nuvemshop/sync', {
       method: 'POST',
       body: storeId ? { storeId } : {},
     });
@@ -68,10 +77,32 @@ export async function syncNuvemshop(storeId?: string | null): Promise<Integratio
     };
   }
 
-  revalidatePath(INTEGRATIONS_PATH);
+  // Every screen that reads synced data is now stale, not just this one.
+  for (const path of [
+    INTEGRATIONS_PATH,
+    '/dashboard',
+    '/products',
+    '/orders',
+    '/customers',
+    '/inventory',
+    '/pricing',
+  ]) {
+    revalidatePath(path);
+  }
+
+  if (run.status === 'SUCCESS') {
+    return { ok: true, message: 'Sincronização concluída.' };
+  }
+  if (run.status === 'PARTIAL') {
+    return {
+      ok: true,
+      message:
+        'Sincronização concluída, mas parte dos dados falhou. Veja o histórico abaixo.',
+    };
+  }
   return {
-    ok: true,
-    message: 'Sincronização iniciada. Os dados aparecem aqui conforme forem chegando.',
+    ok: false,
+    message: 'A sincronização falhou. Veja o motivo no histórico abaixo.',
   };
 }
 

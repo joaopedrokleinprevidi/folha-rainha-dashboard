@@ -259,21 +259,35 @@ function VariantEditDialog({ productId, variant, label, onClose }: VariantEditDi
     // is part of the patch, so an untouched field can never fail a save.
     const input: UpdateVariantInput = {};
 
-    if (form.price !== initial.price) {
+    // Price and comparative travel TOGETHER. A promotion is two numbers — what
+    // the customer pays and the value shown crossed out — so a patch carrying
+    // only one of them cannot express it, and the platform would read the
+    // missing half as "no promotion". Touch either field and both are sent.
+    if (
+      form.price !== initial.price ||
+      form.compareAtPrice !== initial.compareAtPrice
+    ) {
       const price = parseMoneyInput(form.price);
       if (!price.ok || price.value === null) {
         setError('Informe um preço válido, por exemplo 89,90.');
         return;
       }
-      input.price = price.value;
-    }
 
-    if (form.compareAtPrice !== initial.compareAtPrice) {
       const compareAtPrice = parseMoneyInput(form.compareAtPrice);
       if (!compareAtPrice.ok) {
         setError('O preço comparativo precisa ser um número válido ou ficar vazio.');
         return;
       }
+
+      if (compareAtPrice.value !== null && compareAtPrice.value <= price.value) {
+        setError(
+          'Para criar uma promoção, o preço comparativo precisa ser MAIOR que o preço. ' +
+            'Deixe-o vazio se a peça não está em promoção.',
+        );
+        return;
+      }
+
+      input.price = price.value;
       input.compareAtPrice = compareAtPrice.value;
     }
 
@@ -361,8 +375,9 @@ function VariantEditDialog({ productId, variant, label, onClose }: VariantEditDi
                 aria-describedby="variant-compare-hint"
               />
               <p id="variant-compare-hint" className="text-xs text-muted-foreground">
-                É o preço riscado. Preencher põe a peça em promoção na loja;
-                apagar tira a promoção que estiver no ar.
+                É o preço riscado, e precisa ser <strong>maior</strong> que o preço. Promoção
+                na loja = os dois campos juntos: o cliente paga o Preço e vê este riscado.
+                Vazio significa sem promoção.
               </p>
             </div>
             <div className="space-y-2">

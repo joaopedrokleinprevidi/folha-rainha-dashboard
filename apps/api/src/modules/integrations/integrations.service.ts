@@ -290,13 +290,17 @@ export class IntegrationsService implements AdapterProvider {
 
     await this.registerWebhooks(storeId);
 
-    // Deliberately not awaited: a first pull can take minutes and the browser
-    // is waiting on a redirect.
-    try {
-      await this.sync.startSync(storeId, 'INITIAL');
-    } catch (error) {
-      this.logger.error(`Could not start the initial sync: ${describeError(error)}`);
-    }
+    // No sync is started here, on purpose.
+    //
+    // A first pull takes as long as the catalog takes, and this request owes the
+    // browser a redirect. Starting it detached was the old answer and it did not
+    // survive contact with serverless — the work died with the response and the
+    // run sat at RUNNING forever. Running it inline would put the whole catalog
+    // inside the redirect, against a function that is killed at 60s.
+    //
+    // So the store lands connected and empty, and the integrations screen asks
+    // for the first sync. An empty dashboard that says "sincronize" is honest;
+    // one filled with demo data because a background job silently died is not.
 
     return { storeId, redirectTo: stateRow.redirectTo };
   }
@@ -388,7 +392,7 @@ export class IntegrationsService implements AdapterProvider {
   async triggerSync(
     storeId?: string,
     options: { full?: boolean } = {},
-  ): Promise<{ syncRunId: string }> {
+  ): Promise<{ syncRunId: string; status: SyncStatus }> {
     const store = await this.storeScope.resolve(storeId);
 
     // Fails fast with a clear 503 instead of producing a FAILED run.
@@ -401,7 +405,13 @@ export class IntegrationsService implements AdapterProvider {
       );
     }
 
-    return this.sync.startSync(store.id, 'MANUAL', { full: options.full ?? false });
+    // Runs to completion inside this request. The operator clicked "sincronizar"
+    // and waiting is the honest answer — the alternative, answering 202 and
+    // finishing later, is the shape that silently did nothing in production.
+    const run = await this.sync.syncStore(store.id, 'MANUAL', {
+      full: options.full ?? false,
+    });
+    return { syncRunId: run.id, status: run.status };
   }
 
   async listSyncRuns(storeId?: string, limit = 20): Promise<SyncRunSummary[]> {

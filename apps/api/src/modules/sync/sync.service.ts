@@ -75,28 +75,20 @@ export class SyncService {
     return this.executeRun(run, store, trigger, options);
   }
 
-  /**
-   * Creates the SyncRun row, returns its id immediately and finishes the work
-   * in the background. Used by the manual-sync endpoint (202) and by the OAuth
-   * callback, which must redirect the browser without waiting for a full pull.
-   */
-  async startSync(
-    storeId: string,
-    trigger: SyncTrigger,
-    options: SyncOptions = {},
-  ): Promise<{ syncRunId: string }> {
-    const store = await this.requireStore(storeId);
-    const run = await this.createRun(store.id, trigger);
-
-    void this.executeRun(run, store, trigger, options).catch((error: unknown) => {
-      this.logger.error(
-        `Background sync ${run.id} crashed: ${describeError(error)}`,
-        error instanceof Error ? error.stack : undefined,
-      );
-    });
-
-    return { syncRunId: run.id };
-  }
+  // There is deliberately NO "start it in the background and return the id"
+  // variant here any more.
+  //
+  // It existed, it was what both callers used, and on the deployment target it
+  // did nothing: the API runs as serverless functions, so once the response is
+  // sent the instance is frozen and a detached promise never finishes. The
+  // SyncRun row was created, the work died before its first write, and the row
+  // sat at RUNNING forever — no error anywhere, and a dashboard showing seed
+  // data that nobody had noticed was seed data.
+  //
+  // `webhooks.controller.ts` states the same rule for the inbound direction:
+  // "work started after the response is not guaranteed to finish". Anything
+  // that must actually run belongs inside the request, which is what
+  // `syncStore` above does.
 
   /** Refreshes name/domain/currency from the platform. Cheap, one request. */
   async syncStoreProfile(storeId: string): Promise<void> {

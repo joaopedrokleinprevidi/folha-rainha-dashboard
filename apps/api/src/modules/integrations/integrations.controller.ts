@@ -11,6 +11,7 @@ import {
   Query,
   Res,
 } from '@nestjs/common';
+import type { SyncStatus } from '@prisma/client';
 import type { Response } from 'express';
 import { AppEnv, ENV } from '../../infrastructure/config/env';
 import { ZodValidationPipe } from '../../infrastructure/http/zod-validation.pipe';
@@ -97,11 +98,16 @@ export class IntegrationsController {
     }
   }
 
+  /**
+   * 200, not 202: the run finishes inside this request, so the response is the
+   * outcome rather than a promise to do it later. Accepted-and-finish-later is
+   * exactly the shape that silently did nothing on serverless.
+   */
   @Post('nuvemshop/sync')
-  @HttpCode(HttpStatus.ACCEPTED)
+  @HttpCode(HttpStatus.OK)
   triggerSync(
     @Body(new ZodValidationPipe(triggerSyncSchema)) body: TriggerSyncInput,
-  ): Promise<{ syncRunId: string }> {
+  ): Promise<{ syncRunId: string; status: SyncStatus }> {
     return this.integrations.triggerSync(body.storeId, { full: body.full });
   }
 

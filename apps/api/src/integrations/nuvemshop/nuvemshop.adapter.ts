@@ -146,19 +146,30 @@ export class NuvemshopAdapter implements EcommerceAdapter {
     const body: NuvemshopVariantUpdateBody = {};
 
     // Canonical `price` is the effective price and `compareAtPrice` the
-    // original, which is the inverse of how the platform stores a promotion.
-    if (patch.compareAtPrice !== undefined) {
-      const effective = patch.price;
-      const original = patch.compareAtPrice;
-      if (original !== null && effective !== undefined && original > effective) {
+    // original, which is the inverse of how the platform stores a promotion:
+    // there, `price` is the crossed-out number and `promotional_price` is what
+    // the customer actually pays.
+    //
+    // A promotion is therefore TWO numbers, and a patch carrying only one of
+    // them cannot express it. The tempting reading — treat the missing half as
+    // "no promotion" and send promotional_price: null — silently ENDS a live
+    // promotion at the moment the operator was trying to start one, so a
+    // comparative that arrives without a price is left alone instead.
+    const effective = patch.price;
+    const original = patch.compareAtPrice;
+
+    if (original !== undefined && effective !== undefined) {
+      if (original !== null && original > effective) {
         body.price = toNuvemshopMoney(original);
         body.promotional_price = toNuvemshopMoney(effective);
       } else {
-        if (effective !== undefined) body.price = toNuvemshopMoney(effective);
+        // Either there is no promotion, or one is being deliberately ended.
+        body.price = toNuvemshopMoney(effective);
         body.promotional_price = null;
       }
-    } else if (patch.price !== undefined) {
-      body.price = toNuvemshopMoney(patch.price);
+    } else if (effective !== undefined) {
+      // Price alone: whatever promotion the store is running stays untouched.
+      body.price = toNuvemshopMoney(effective);
     }
 
     if (patch.stock !== undefined) body.stock = Math.trunc(patch.stock);

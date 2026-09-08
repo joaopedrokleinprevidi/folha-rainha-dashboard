@@ -130,6 +130,24 @@ describe('NuvemshopAdapter.updateVariant', () => {
     expect(recorded.variants[0].body.promotional_price).toBeNull();
   });
 
+  /**
+   * A promotion is TWO numbers, and a patch carrying only the crossed-out one
+   * cannot express it: the platform needs both to know what the customer pays.
+   * The dangerous reading is to treat the missing half as "no promotion" and
+   * send promotional_price: null — that silently ENDS a live promotion when the
+   * operator was trying to start one.
+   */
+  it('ignores a comparative that arrives without a price, instead of clearing the promotion', async () => {
+    const { client, recorded } = fakeClient();
+
+    await new NuvemshopAdapter(client).updateVariant('42', '7', {
+      compareAtPrice: 129.9,
+    });
+
+    expect(recorded.variants[0].body).not.toHaveProperty('promotional_price');
+    expect(recorded.variants[0].body).not.toHaveProperty('price');
+  });
+
   it('leaves the promotion alone when only the price was edited', async () => {
     const { client, recorded } = fakeClient();
 

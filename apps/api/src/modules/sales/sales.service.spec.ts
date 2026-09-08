@@ -95,13 +95,18 @@ function harness(seeds: VariantSeed[]) {
     recalculateForCoupon: jest.fn().mockResolvedValue(undefined),
   };
 
+  const platform = {
+    pushVariant: jest.fn().mockResolvedValue({ verified: true }),
+  };
+
   const service = new SalesService(
     prisma as never,
     storeScope as never,
     commissionEngine as never,
+    platform as never,
   );
 
-  return { service, prisma, productVariant, order };
+  return { service, prisma, productVariant, order, platform };
 }
 
 beforeAll(() => {
@@ -122,6 +127,66 @@ function saleBody(overrides: Record<string, unknown> = {}): CreateManualSaleBody
   });
 }
 
+// --- Telling the storefront the shelf moved --------------------------------
+
+/**
+ * A counter sale that only lowers stock HERE is a lie with a delay on it: the
+ * storefront keeps offering pieces that are already in someone's bag, and the
+ * next sync overwrites our number with the platform's, so the decrement quietly
+ * disappears. The push is what makes a manual sale mean anything.
+ */
+describe('SalesService.create — pushing the decrement to the platform', () => {
+  it('sends the post-sale number, not the amount sold', async () => {
+    const { service, productVariant, platform } = harness([{ id: 'v1', stock: 10 }]);
+    // The second findMany is the read-back inside the transaction: the shelf
+    // after the decrement, straight from the row the UPDATE just touched.
+    productVariant.findMany
+      .mockResolvedValueOnce([variantRow({ id: 'v1', stock: 10 })])
+      .mockResolvedValueOnce([variantRow({ id: 'v1', stock: 7 })]);
+
+    await service.create(saleBody({ items: [{ variantId: 'v1', quantity: 3 }] }));
+
+    expect(platform.pushVariant).toHaveBeenCalledTimes(1);
+    expect(platform.pushVariant).toHaveBeenCalledWith(
+      'store-1',
+      'ext-product-v1',
+      'ext-v1',
+      { stock: 7 },
+      expect.anything(),
+    );
+  });
+
+  it('sends nothing for an on-demand sale, which never touched the shelf', async () => {
+    const { service, platform } = harness([{ id: 'v1', stock: 10 }]);
+
+    await service.create(
+      saleBody({ isOnDemand: true, items: [{ variantId: 'v1', quantity: 3 }] }),
+    );
+
+    expect(platform.pushVariant).not.toHaveBeenCalled();
+  });
+
+  /**
+   * The sale happened at the counter. Undoing it because the platform was
+   * unreachable would lose money that was really taken — so the sale stands and
+   * the screen says which pieces did not make it to the store.
+   */
+  it('keeps the sale and names the piece when the platform refuses', async () => {
+    const { service, productVariant, platform } = harness([{ id: 'v1', stock: 10 }]);
+    productVariant.findMany
+      .mockResolvedValueOnce([variantRow({ id: 'v1', stock: 10 })])
+      .mockResolvedValueOnce([variantRow({ id: 'v1', stock: 7 })]);
+    platform.pushVariant.mockRejectedValue(new Error('502 Bad Gateway'));
+
+    const detail = await service.create(
+      saleBody({ items: [{ variantId: 'v1', quantity: 3 }] }),
+    );
+
+    expect(detail).toMatchObject({ id: 'order-1' });
+    expect((detail as { warning?: string }).warning).toMatch(/Camiseta Iemanjá/);
+  });
+});
+
 // --- Taking stock off the shelf --------------------------------------------
 
 describe('SalesService.create — stock', () => {
@@ -133,8 +198,15 @@ describe('SalesService.create — stock', () => {
     expect(productVariant.updateMany).toHaveBeenCalledTimes(1);
     expect(productVariant.updateMany).toHaveBeenCalledWith({
       // Read and write in one statement: a sync that lowers the stock between
-      // the pre-check and this update cannot slip through.
-      where: { id: 'v1', stockManaged: true, stock: { gte: 3 } },
+      // the pre-check and this update cannot slip through. `product.storeId` is
+      // there so this write is scoped exactly like `restoreStock` — the two used
+      // to disagree, which is a trap for whoever reorders the calls above.
+      where: {
+        id: 'v1',
+        product: { storeId: 'store-1' },
+        stockManaged: true,
+        stock: { gte: 3 },
+      },
       data: { stock: { decrement: 3 } },
     });
   });
@@ -153,7 +225,12 @@ describe('SalesService.create — stock', () => {
 
     expect(productVariant.updateMany).toHaveBeenCalledTimes(1);
     expect(productVariant.updateMany).toHaveBeenCalledWith({
-      where: { id: 'v1', stockManaged: true, stock: { gte: 5 } },
+      where: {
+        id: 'v1',
+        product: { storeId: 'store-1' },
+        stockManaged: true,
+        stock: { gte: 5 },
+      },
       data: { stock: { decrement: 5 } },
     });
   });

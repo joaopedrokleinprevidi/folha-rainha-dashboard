@@ -11,7 +11,11 @@ import {
   normalizePageRequest,
 } from '../../domain/ecommerce/types/pagination';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
-import { PlatformWriter } from '../integrations/platform-writer.service';
+import {
+  PlatformWriter,
+  pickPrevious,
+  type WriteActor,
+} from '../integrations/platform-writer.service';
 import { StoreScopeService } from '../stores/store-scope.service';
 import type { ListInventoryQuery } from './inventory.schemas';
 
@@ -35,6 +39,12 @@ export interface InventoryRow {
   stockManaged: boolean;
   level: StockLevel;
   status: ProductStatus;
+  /**
+   * Present only on a write that reached the platform but could not be read
+   * back. The storefront WAS changed; the panel may be stale until the next
+   * sync. Absent on every read.
+   */
+  warning?: string;
 }
 
 export interface InventorySummary {
@@ -157,22 +167,33 @@ export class InventoryService {
     variantId: string,
     stock: number,
     storeId?: string,
+    actor?: WriteActor,
   ): Promise<InventoryRow> {
     const store = await this.storeScope.resolve(storeId);
     const existing = await this.prisma.productVariant.findFirst({
       where: { id: variantId, product: { storeId: store.id } },
-      select: { id: true, externalId: true, product: { select: { externalId: true } } },
+      select: {
+        id: true,
+        externalId: true,
+        // Read for the outbound ledger: the number the shelf held before this.
+        stock: true,
+        product: { select: { externalId: true } },
+      },
     });
     if (!existing) throw new NotFoundException('Variação não encontrada.');
 
     // Push before saving: the store is the source of truth for stock, and a
     // rejected push must not leave a number here that the storefront does not
     // have. No-op while the store has no live connection.
-    await this.platform.pushVariant(
+    const outcome = await this.platform.pushVariant(
       store.id,
       existing.product.externalId,
       existing.externalId,
       { stock },
+      {
+        userId: actor?.userId ?? null,
+        previousValues: pickPrevious(existing, ['stock']),
+      },
     );
 
     const variant = await this.prisma.productVariant.update({
@@ -182,7 +203,7 @@ export class InventoryService {
     });
     this.logger.log(`Estoque da variação ${variantId} ajustado para ${stock}`);
 
-    return toRow(variant, store.lowStockThreshold);
+    return { ...toRow(variant, store.lowStockThreshold), warning: outcome.warning };
   }
 
   private buildWhere(

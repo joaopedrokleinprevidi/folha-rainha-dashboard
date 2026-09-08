@@ -165,6 +165,12 @@ export interface ProductDetail extends ProductListItem {
     unitsSold: number;
     revenue: number;
   };
+  /**
+   * Only on the response to a write that reached the platform but could not be
+   * read back. The change IS live on the storefront; this panel may be showing
+   * a stale aggregate until the next sync. Never present on a read.
+   */
+  warning?: string;
 }
 
 export interface UpdateProductInput {
@@ -261,6 +267,12 @@ export interface OrderDetail extends OrderListItem {
   notes: string | null;
   /** Money lines the platform knows nothing about. */
   adjustments: OrderAdjustmentDto[];
+  /**
+   * Only on the response to a manual sale whose stock decrement did not reach
+   * the storefront. The sale IS registered; the shelf on the platform is not,
+   * and the next sync will overwrite the local decrement. Never on a read.
+   */
+  warning?: string;
   /** Their net effect on profit: positive costs money, negative adds it. */
   adjustmentsTotal: number;
 }
@@ -415,6 +427,12 @@ export interface InventoryRow {
   stockManaged: boolean;
   level: StockLevel;
   status: ProductStatus;
+  /**
+   * Only on the response to a write that reached the platform but could not be
+   * read back. The storefront WAS changed; this panel may be stale until the
+   * next sync. Never present on a read.
+   */
+  warning?: string;
 }
 
 export interface InventorySummary {

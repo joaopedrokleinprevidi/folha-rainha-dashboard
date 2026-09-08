@@ -16,15 +16,12 @@ import {
   AdapterCapabilities,
   EcommerceAdapter,
   ListParams,
+  PlatformWriteUnverifiedError,
   ProductWritePatch,
   VariantWritePatch,
   WebhookRegistration,
 } from '../ecommerce/ecommerce-adapter.interface';
-import {
-  NuvemshopApiError,
-  NuvemshopClient,
-  NuvemshopListResult,
-} from './nuvemshop.client';
+import { NuvemshopClient, NuvemshopListResult } from './nuvemshop.client';
 import {
   DEFAULT_PER_PAGE,
   NUVEMSHOP_MAX_PER_PAGE,
@@ -170,13 +167,25 @@ export class NuvemshopAdapter implements EcommerceAdapter {
 
     await this.client.updateVariant(externalProductId, externalVariantId, body);
 
-    const product = await this.client.getProduct(externalProductId);
-    if (!product) {
-      throw new NuvemshopApiError(
-        404,
-        `Produto ${externalProductId} não encontrado após atualizar a variação.`,
+    // Past this line the store HAS changed. Everything below is a read-back, so
+    // a failure here must never be reported as "nothing was saved" — that lie
+    // makes the operator retry and change the storefront a second time.
+    let product;
+    try {
+      product = await this.client.getProduct(externalProductId);
+    } catch (error) {
+      throw new PlatformWriteUnverifiedError(
+        'A alteração foi aplicada na loja, mas não conseguimos reler o produto para confirmar.',
+        error,
       );
     }
+
+    if (!product) {
+      throw new PlatformWriteUnverifiedError(
+        `A alteração foi aplicada na loja, mas o produto ${externalProductId} não foi encontrado na releitura.`,
+      );
+    }
+
     return mapProduct(product);
   }
 
@@ -271,13 +280,20 @@ function toPage<T>(
   };
 }
 
+/**
+ * `visibility` ALONE, never alongside `published`.
+ *
+ * The platform rejects a body carrying both: "Cannot send both published and
+ * visibility. Use visibility only" (HTTP 422). Sending the pair made every
+ * product save fail against a live store, so the three states are expressed
+ * through the one field the platform asks for.
+ */
 function toVisibility(status: ProductWritePatch['status']): {
-  published: boolean;
   visibility: NuvemshopVisibility;
 } {
-  if (status === 'ACTIVE') return { published: true, visibility: 'visible' };
-  if (status === 'ARCHIVED') return { published: false, visibility: 'hidden' };
-  return { published: false, visibility: 'unlisted' };
+  if (status === 'ACTIVE') return { visibility: 'visible' };
+  if (status === 'ARCHIVED') return { visibility: 'hidden' };
+  return { visibility: 'unlisted' };
 }
 
 function toRegistration(hook: NuvemshopWebhook): WebhookRegistration {

@@ -220,12 +220,23 @@ function VariantEditDialog({ productId, variant, label, onClose }: VariantEditDi
   const [error, setError] = React.useState<string | null>(null);
   const [pending, startTransition] = React.useTransition();
   const [openedId, setOpenedId] = React.useState<string | null>(null);
+  /**
+   * The values this dialog opened with, kept so the submit can send ONLY what
+   * the operator actually changed.
+   *
+   * Sending every field on every save is how a dashboard overwrites a
+   * storefront: the values come from our last sync, so saving a row just to
+   * type a cost pushes a stale price back to the store and wipes a promotion
+   * someone set in the platform's own admin an hour ago.
+   */
+  const [initial, setInitial] = React.useState<VariantFormState | null>(null);
 
   // Load the fields the first render a given variant is opened on, so reopening
   // a row never shows the previous row's draft.
   if (variant && openedId !== variant.id) {
     setOpenedId(variant.id);
     setForm(toFormState(variant));
+    setInitial(toFormState(variant));
     setError(null);
   }
 
@@ -242,36 +253,46 @@ function VariantEditDialog({ productId, variant, label, onClose }: VariantEditDi
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!variant) return;
+    if (!variant || !initial) return;
 
-    const price = parseMoneyInput(form.price);
-    if (!price.ok || price.value === null) {
-      setError('Informe um preço válido, por exemplo 89,90.');
-      return;
+    // Only what was touched. Each field is validated when — and only when — it
+    // is part of the patch, so an untouched field can never fail a save.
+    const input: UpdateVariantInput = {};
+
+    if (form.price !== initial.price) {
+      const price = parseMoneyInput(form.price);
+      if (!price.ok || price.value === null) {
+        setError('Informe um preço válido, por exemplo 89,90.');
+        return;
+      }
+      input.price = price.value;
     }
 
-    const compareAtPrice = parseMoneyInput(form.compareAtPrice);
-    if (!compareAtPrice.ok) {
-      setError('O preço comparativo precisa ser um número válido ou ficar vazio.');
-      return;
+    if (form.compareAtPrice !== initial.compareAtPrice) {
+      const compareAtPrice = parseMoneyInput(form.compareAtPrice);
+      if (!compareAtPrice.ok) {
+        setError('O preço comparativo precisa ser um número válido ou ficar vazio.');
+        return;
+      }
+      input.compareAtPrice = compareAtPrice.value;
     }
 
-    const costPrice = parseMoneyInput(form.costPrice);
-    if (!costPrice.ok) {
-      setError('O custo precisa ser um número válido ou ficar vazio.');
-      return;
+    if (form.costPrice !== initial.costPrice) {
+      const costPrice = parseMoneyInput(form.costPrice);
+      if (!costPrice.ok) {
+        setError('O custo precisa ser um número válido ou ficar vazio.');
+        return;
+      }
+      input.costPrice = costPrice.value;
     }
 
-    const input: UpdateVariantInput = {
-      price: price.value,
-      compareAtPrice: compareAtPrice.value,
-      costPrice: costPrice.value,
-      sku: form.sku.trim() === '' ? null : form.sku.trim(),
-    };
+    if (form.sku.trim() !== initial.sku.trim()) {
+      input.sku = form.sku.trim() === '' ? null : form.sku.trim();
+    }
 
     // A variant without stock control has no stock number to send — the API
     // would reject `null`, and writing a value there would not change its level.
-    if (variant.stockManaged) {
+    if (variant.stockManaged && form.stock.trim() !== initial.stock.trim()) {
       const rawStock = form.stock.trim();
       const stock = Number(rawStock);
       if (rawStock === '' || !Number.isInteger(stock) || stock < 0) {
@@ -281,11 +302,17 @@ function VariantEditDialog({ productId, variant, label, onClose }: VariantEditDi
       input.stock = stock;
     }
 
+    if (Object.keys(input).length === 0) {
+      onClose();
+      return;
+    }
+
     setError(null);
     startTransition(async () => {
       const result = await updateVariant(productId, variant.id, input);
       if (result.ok) {
-        toast.success('Variação atualizada.');
+        if (result.warning) toast.warning(result.warning);
+        else toast.success('Variação atualizada.');
         onClose();
       } else {
         setError(result.message);
@@ -331,7 +358,12 @@ function VariantEditDialog({ productId, variant, label, onClose }: VariantEditDi
                 placeholder="Opcional"
                 disabled={pending}
                 autoComplete="off"
+                aria-describedby="variant-compare-hint"
               />
+              <p id="variant-compare-hint" className="text-xs text-muted-foreground">
+                É o preço riscado. Preencher põe a peça em promoção na loja;
+                apagar tira a promoção que estiver no ar.
+              </p>
             </div>
             <div className="space-y-2">
               <Label htmlFor="variant-cost">Custo (R$)</Label>

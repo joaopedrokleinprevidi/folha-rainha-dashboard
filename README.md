@@ -263,9 +263,18 @@ configurada neste ambiente.
    | Produtos | `GET /products`, `GET /products/{id}`, `PUT /products/{id}`, `PUT /products/{id}/variants/{id}` | leitura **e escrita** |
    | Pedidos | `GET /orders`, `GET /orders/{id}` | leitura |
    | Clientes | `GET /customers`, `GET /customers/{id}` | leitura |
+   | Cupons | `GET /coupons` | leitura |
    | Webhooks | `GET /webhooks`, `POST /webhooks`, `DELETE /webhooks/{id}` | leitura e escrita |
 
    Essa é a lista completa — não há outra chamada em `nuvemshop.client.ts`.
+
+   > **Cupons não é opcional.** `sync.service.ts` chama `listCoupons` sempre que o adapter declara
+   > `capabilities.coupons` (o da Nuvemshop declara), e os cupons são a base das comissões de
+   > parceiro. Sem a permissão, toda sincronização termina como `PARTIAL`, com `coupons: …` na lista
+   > de erros — e o livro de comissões nasce vazio sem que nada pareça quebrado.
+
+   No portal os rótulos podem estar em inglês: `read_products` + `write_products`, `read_orders`,
+   `read_customers`, `read_coupons`.
 
    O escopo efetivamente concedido volta no token exchange, é gravado em `StoreConnection.scope` e
    aparece no card da integração em **Configurações › Integrações** — é ali que se confere se o portal
@@ -338,14 +347,28 @@ Consequências que valem ser ditas em voz alta:
 
 ### O que este dashboard **não** calcula
 
-- **Lucro e margem.** Não existe nenhuma métrica de lucro em lugar nenhum.
+> As três primeiras linhas desta seção afirmavam, até setembro de 2026, que não havia lucro, CMV nem
+> margem por produto. O módulo de precificação passou a calcular as três coisas e a seção não foi
+> atualizada junto. Está corrigida abaixo.
+
 - **Impostos.** `Order.tax` é sincronizado e mostrado no detalhe do pedido, mas não entra em nenhuma
   agregação. Nada aqui é peça contábil.
-- **Custo da mercadoria vendida.** `ProductVariant.costPrice` é armazenado e alimenta um único
-  número — o valor do estoque a custo (`stockValueAtCost`), na tela de Estoque. Ele **não** é cruzado
-  com vendas: não há CMV, nem margem por produto, nem margem por pedido.
+- **Custo do frete de envio.** Este é o buraco real da conta de lucro. Com `shippingIsPassThrough`
+  **desligado**, o frete cobrado do cliente entra na receita (`profit.ts`, `netRevenue`) e o valor
+  pago à transportadora **não é subtraído de nada** — não existe onde registrá-lo. Nesse modo o lucro
+  está superestimado em todo pedido que teve envio. Com a opção ligada (o padrão), o frete fica fora
+  dos dois lados e a conta fecha.
+- **Despesas da loja.** Não existe custo fixo mensal: aluguel, ferramentas, pró-labore, investimento
+  em anúncio. O lucro que a tela de Precificação mostra é o lucro **das vendas**, não o resultado do
+  mês.
+- **Devoluções.** Um pedido `REFUNDED` sai de todas as métricas pela regra de `isRevenueOrder()`, e
+  sai retroativamente: a venda desaparece do mês em que aconteceu e leva o CMV com ela, mesmo que a
+  peça tenha sido produzida e enviada. `PARTIALLY_REFUNDED` também cai fora inteiro.
+- **Atribuição de origem.** Nenhum pedido sabe de onde veio. A API da Nuvemshop não expõe
+  `landing_url`, `referring_site` nem `utm_*`, e `Order.channel` só é preenchido à mão num
+  lançamento manual.
 - **Frete e desconto como linhas próprias.** Eles compõem o total do pedido (o faturamento usa
-  `Order.total`) e aparecem no detalhe, mas não têm métricas separadas.
+  `Order.total`, que **inclui** o frete) e aparecem no detalhe, mas não têm métricas separadas.
 - **Devoluções parciais.** `PARTIALLY_REFUNDED` não é receita pela regra acima; o valor devolvido não
   é subtraído de nada, porque o pedido inteiro já saiu da conta.
 - **Previsões, coortes e LTV.** Fora de escopo no MVP.

@@ -21,7 +21,18 @@ import type {
  */
 
 export type CreateSaleResult =
-  | { ok: true; orderId: string; number: number }
+  | {
+      ok: true;
+      orderId: string;
+      number: number;
+      /**
+       * The sale was registered but its stock decrement did not reach the
+       * storefront. Naming the pieces matters: the next sync overwrites the
+       * local decrement with the platform's number, so an unheeded warning
+       * ends with the shelf silently back where it was.
+       */
+      warning?: string;
+    }
   | { ok: false; message: string };
 
 const GENERIC_ERROR = 'Não foi possível registrar o lançamento. Tente novamente.';
@@ -85,7 +96,12 @@ export async function createManualSale(
   revalidatePath('/pricing');
   revalidatePath('/partners');
 
-  return { ok: true, orderId: order.id, number: order.number };
+  return {
+    ok: true,
+    orderId: order.id,
+    number: order.number,
+    warning: order.warning,
+  };
 }
 
 /**

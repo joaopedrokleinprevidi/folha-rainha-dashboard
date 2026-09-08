@@ -15,8 +15,16 @@ export class StoreScopeService {
   constructor(private readonly prisma: PrismaService) {}
 
   /**
-   * @param storeId Optional, and always validated when present. When omitted
-   *   the oldest store is used, which in single-tenant means the only one.
+   * @param storeId Optional, and always validated when present. When omitted, a
+   *   store with a LIVE CONNECTION wins; only if none is connected does the
+   *   oldest one answer.
+   *
+   * The order matters the first time a real store is connected. The seed creates
+   * the demo store, so the demo row is always the oldest — resolving by age
+   * would keep every screen answering with demo numbers after the operator
+   * connected the store they actually sell from, and nothing would look broken.
+   * `IntegrationsService.disconnect` already resolves by connection state; this
+   * is the other half of that rule.
    */
   async resolve(storeId?: string | null): Promise<Store> {
     if (storeId) {
@@ -25,9 +33,12 @@ export class StoreScopeService {
       return store;
     }
 
-    const store = await this.prisma.store.findFirst({
-      orderBy: { createdAt: 'asc' },
-    });
+    const store =
+      (await this.prisma.store.findFirst({
+        where: { connection: { status: 'CONNECTED' } },
+        orderBy: { createdAt: 'asc' },
+      })) ??
+      (await this.prisma.store.findFirst({ orderBy: { createdAt: 'asc' } }));
     if (!store) {
       throw new NotFoundException(
         'Nenhuma loja conectada. Conecte a Nuvemshop em Configurações > Integrações.',

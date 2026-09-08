@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Param, Patch, Query } from '@nestjs/common';
 import { ZodValidationPipe } from '../../infrastructure/http/zod-validation.pipe';
+import { CurrentUser, type AuthenticatedUser } from '../auth/auth.constants';
 import {
   listInventoryQuery,
   storeScopeQuery,
@@ -30,7 +31,10 @@ export class InventoryController {
     @Param('variantId') variantId: string,
     @Body(new ZodValidationPipe(updateStockBody)) body: UpdateStockBody,
     @Query(new ZodValidationPipe(storeScopeQuery)) query: StoreScopeQuery,
+    @CurrentUser() user: AuthenticatedUser,
   ): Promise<InventoryRow> {
-    return this.inventory.updateStock(variantId, body.stock, query.storeId);
+    return this.inventory.updateStock(variantId, body.stock, query.storeId, {
+      userId: user.id,
+    });
   }
 }

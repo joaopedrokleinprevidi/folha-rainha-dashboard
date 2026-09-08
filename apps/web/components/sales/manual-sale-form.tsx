@@ -259,7 +259,13 @@ export function ManualSaleForm({ defaultPlacedAt }: ManualSaleFormProps) {
         return;
       }
 
-      toast.success(`Lançamento #${result.number} registrado.`);
+      if (result.warning) {
+        // Long-lived on purpose: it names pieces whose stock has to be fixed by
+        // hand on the platform, and it is gone from the screen after the push.
+        toast.warning(result.warning, { duration: 15000 });
+      } else {
+        toast.success(`Lançamento #${result.number} registrado.`);
+      }
       router.push(`/orders/${result.orderId}`);
     });
   }

@@ -293,13 +293,34 @@ export class PartnersService {
     // A settled payout is history. Deleting the partner would cascade the
     // entries away and leave money that left the account with nothing to
     // explain it, so the operator unlinks the coupons instead.
-    const paid = await this.prisma.commissionEntry.count({
-      where: { storeId: scopedStoreId, partnerId: partner.id, status: 'PAID' },
-    });
+    const [paid, owed] = await Promise.all([
+      this.prisma.commissionEntry.count({
+        where: { storeId: scopedStoreId, partnerId: partner.id, status: 'PAID' },
+      }),
+      this.prisma.commissionEntry.count({
+        where: {
+          storeId: scopedStoreId,
+          partnerId: partner.id,
+          status: { in: ['PENDING', 'APPROVED'] },
+        },
+      }),
+    ]);
+
     if (paid > 0) {
       throw new ConflictException(
         'Este parceiro já tem comissões pagas e precisa continuar auditável. ' +
           'Desvincule os cupons dele ou marque-o como inativo.',
+      );
+    }
+
+    // An unpaid entry is a bill the store still owes. `CommissionEntry.partner`
+    // cascades, so a delete here used to erase the whole ledger at once — no
+    // count on screen, no undo, and nothing left to say who was owed what.
+    // Deactivating keeps the debt visible, which is why it is the way out.
+    if (owed > 0) {
+      throw new ConflictException(
+        `Este parceiro tem ${owed} comissão(ões) em aberto, que seriam apagadas junto. ` +
+          'Pague ou cancele essas comissões, ou marque o parceiro como inativo.',
       );
     }
 

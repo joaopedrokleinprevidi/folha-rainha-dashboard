@@ -9,7 +9,13 @@ import {
   OrderShippingCard,
 } from '@/components/orders/order-detail-cards';
 import { OrderItemsPanel } from '@/components/orders/order-items-panel';
+import {
+  OrderAdjustments,
+  toAdjustmentProductOptions,
+} from '@/components/sales/order-adjustments';
 import { PageHeader } from '@/components/shared/page-header';
+import { Badge } from '@/components/ui/badge';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import {
   FulfillmentStatusBadge,
   OrderStatusBadge,
@@ -56,6 +62,17 @@ export default async function OrderDetailPage({ params }: OrderPageProps) {
         <PaymentStatusBadge status={order.paymentStatus} />
         <FulfillmentStatusBadge status={order.fulfillmentStatus} />
         <OrderStatusBadge status={order.status} />
+        {order.source === 'MANUAL' ? <Badge variant="secondary">Lançamento manual</Badge> : null}
+        {order.isOnDemand ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Badge variant="outline">Sob demanda</Badge>
+            </TooltipTrigger>
+            <TooltipContent>
+              A peça foi produzida para este pedido, então o estoque não foi alterado.
+            </TooltipContent>
+          </Tooltip>
+        ) : null}
       </PageHeader>
 
       {order.countsAsRevenue ? null : (
@@ -71,7 +88,17 @@ export default async function OrderDetailPage({ params }: OrderPageProps) {
       )}
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start xl:grid-cols-[minmax(0,1fr)_22rem]">
-        <OrderItemsPanel order={order} />
+        <div className="space-y-6">
+          <OrderItemsPanel order={order} />
+          {/* Where the unexpected costs of THIS sale get recorded — they are
+              what separates the profit the store actually made from the profit
+              the price list predicts. */}
+          <OrderAdjustments
+            orderId={order.id}
+            adjustments={order.adjustments}
+            products={toAdjustmentProductOptions(order.items)}
+          />
+        </div>
 
         <div className="space-y-6">
           <OrderCustomerCard order={order} />

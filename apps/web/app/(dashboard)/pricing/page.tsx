@@ -203,8 +203,8 @@ export default async function PricingPage({
         />
       </section>
 
-      <section className="mt-6 grid items-start gap-6 *:min-w-0 xl:grid-cols-5">
-        <Card className="xl:col-span-3">
+      <section className="mt-6 grid items-start gap-6 *:min-w-0 xl:grid-cols-2">
+        <Card>
           <CardHeader>
             <CardTitle>Da receita ao lucro</CardTitle>
             <CardDescription>

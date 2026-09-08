@@ -48,11 +48,11 @@ export function PaymentMethodTable({
     <Table>
       <TableHeader>
         <TableRow className="hover:bg-transparent">
-          <TableHead>Meio de pagamento</TableHead>
+          <TableHead>Meio</TableHead>
           <TableHead className="text-right">Pedidos</TableHead>
-          <TableHead className="text-right">Receita líquida</TableHead>
+          <TableHead className="text-right">Receita</TableHead>
           <TableHead className="text-right">Taxas</TableHead>
-          <TableHead className="text-right">% efetivo</TableHead>
+          <TableHead className="text-right whitespace-nowrap">% efet.</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>

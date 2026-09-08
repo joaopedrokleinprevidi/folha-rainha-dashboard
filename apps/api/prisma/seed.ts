@@ -823,7 +823,7 @@ const DEMO_PARTNERS = [
   {
     key: 'emanandoaxe',
     name: 'Emanando Axé',
-    handle: '@emanandoaxe',
+    handle: 'emanandoaxe',
     email: 'contato@emanandoaxe.com.br',
     phone: '(11) 98812-4477',
     couponCode: 'emanandoaxe',
@@ -831,7 +831,7 @@ const DEMO_PARTNERS = [
   {
     key: 'jotinhaumbanda',
     name: 'Jotinha Umbanda',
-    handle: '@jotinhaumbanda',
+    handle: 'jotinhaumbanda',
     email: 'parcerias@jotinhaumbanda.com.br',
     phone: '(21) 99145-3320',
     couponCode: 'jotinhaumbanda',

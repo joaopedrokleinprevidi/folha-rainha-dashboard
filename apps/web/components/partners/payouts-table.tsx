@@ -16,6 +16,11 @@ import { cn } from '@/lib/utils';
 import type { PayoutRow } from '@/types/api';
 
 /** Pendente + aprovada: what still has to leave the account this month. */
+/** Renders a social handle with exactly one leading @, wherever it came from. */
+function formatHandle(handle: string): string {
+  return `@${handle.replace(/^@+/, '')}`;
+}
+
 export function owedOf(row: PayoutRow): number {
   return row.pending + row.approved;
 }
@@ -86,7 +91,7 @@ export function PayoutsTable({ rows }: { rows: PayoutRow[] }) {
                   </Link>
                 </div>
                 {row.handle ? (
-                  <div className="truncate text-xs text-muted-foreground">@{row.handle}</div>
+                  <div className="truncate text-xs text-muted-foreground">{formatHandle(row.handle)}</div>
                 ) : null}
               </TableCell>
 

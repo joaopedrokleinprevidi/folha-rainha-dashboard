@@ -23,6 +23,11 @@ const MAX_CODES = 3;
  * o que ainda deve e o que já pagou. As on /orders and /clientes, the name owns
  * the link and stretches over the row, so there is one tab stop per partner.
  */
+/** Renders a social handle with exactly one leading @, wherever it came from. */
+function formatHandle(handle: string): string {
+  return `@${handle.replace(/^@+/, '')}`;
+}
+
 export function PartnersTable({ partners }: { partners: PartnerListItem[] }) {
   return (
     <Table>
@@ -64,7 +69,7 @@ export function PartnersTable({ partners }: { partners: PartnerListItem[] }) {
                       </Link>
                     </div>
                     <div className="truncate text-xs text-muted-foreground">
-                      {partner.handle ? `@${partner.handle}` : (partner.email ?? 'Sem contato')}
+                      {partner.handle ? formatHandle(partner.handle) : (partner.email ?? 'Sem contato')}
                     </div>
                   </div>
                 </div>

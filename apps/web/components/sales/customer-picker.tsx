@@ -118,17 +118,17 @@ export function CustomerPicker({ onChange, invalid, disabled }: CustomerPickerPr
 
   return (
     <Tabs value={mode} onValueChange={changeMode} className="gap-3">
-      <TabsList className="w-full sm:w-auto">
+      <TabsList className="grid w-full grid-cols-3 *:min-w-0 sm:flex sm:w-auto">
         <TabsTrigger value="existing" disabled={disabled}>
-          <UserRound aria-hidden />
+          <UserRound className="hidden min-[400px]:block" aria-hidden />
           <span className="truncate">Já é cliente</span>
         </TabsTrigger>
         <TabsTrigger value="new" disabled={disabled}>
-          <UserPlus aria-hidden />
+          <UserPlus className="hidden min-[400px]:block" aria-hidden />
           <span className="truncate">Novo cliente</span>
         </TabsTrigger>
         <TabsTrigger value="none" disabled={disabled}>
-          <UserX aria-hidden />
+          <UserX className="hidden min-[400px]:block" aria-hidden />
           <span className="truncate">Sem cliente</span>
         </TabsTrigger>
       </TabsList>

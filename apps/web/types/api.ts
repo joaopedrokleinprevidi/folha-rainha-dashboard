@@ -71,6 +71,8 @@ export interface StoreSummary {
   name: string;
   platform: Platform;
   domain: string | null;
+  /** What the owner pays themselves per month. Only in the month's result. */
+  ownerMonthlySalary: number | null;
   currency: string;
   lowStockThreshold: number;
   monthlyRevenueGoal: number | null;
@@ -89,6 +91,8 @@ export interface StoreSummary {
 export interface UpdateStoreInput {
   lowStockThreshold?: number;
   monthlyRevenueGoal?: number | null;
+  /** Null clears it, and the month's result then warns it is pricing work at zero. */
+  ownerMonthlySalary?: number | null;
   shippingIsPassThrough?: boolean;
   deadStockDays?: number;
 }
@@ -560,6 +564,12 @@ export interface ProfitBreakdown {
   commissions: number;
   /** Manual per-order lines. Positive costs money, negative gave it back. */
   adjustments: number;
+  /**
+   * Costs that came from a cost rule — packaging, printing, a royalty. Its own
+   * line, never folded into the CMV, because "estampa me custou R$ 340" is the
+   * question those rules exist to answer.
+   */
+  ruleCosts: number;
   netProfit: number;
   marginPercent: number | null;
   grossMarginPercent: number | null;
@@ -883,4 +893,153 @@ export interface ApiError {
   details?: Array<{ path: string; message: string }>;
   path: string;
   timestamp: string;
+}
+
+// --- Finance: what the month cost, and whose money is inside ----------------
+
+export type ExpenseCategory =
+  | 'PESSOAS'
+  | 'FERRAMENTAS'
+  | 'INSUMOS'
+  | 'MARKETING'
+  | 'EQUIPAMENTO'
+  | 'IMPOSTOS'
+  | 'FRETE_ENVIO'
+  | 'COMPRA_MERCADORIA'
+  | 'FRETE_COMPRA'
+  | 'OUTROS';
+
+export type ExpenseRecurrence = 'ONE_OFF' | 'MONTHLY';
+export type CapitalDirection = 'CONTRIBUTION' | 'WITHDRAWAL';
+
+export interface Expense {
+  id: string;
+  description: string;
+  category: ExpenseCategory;
+  amount: number;
+  recurrence: ExpenseRecurrence;
+  /** `YYYY-MM`. The month a one-off spend belongs to. */
+  competenceMonth: string | null;
+  startsOn: string | null;
+  endsOn: string | null;
+  recognitionMonths: number;
+  paidOn: string | null;
+  installmentIndex: number | null;
+  installmentCount: number | null;
+  source: 'MANUAL' | 'META_ADS';
+  notes: string | null;
+  recognizedThisMonth: number;
+  cashThisMonth: number;
+  /** False for the two categories already counted as CMV when the piece sells. */
+  affectsResult: boolean;
+}
+
+export interface CreateExpenseInput {
+  description: string;
+  category: ExpenseCategory;
+  amount: number;
+  recurrence?: ExpenseRecurrence;
+  competenceMonth?: string;
+  startsOn?: string;
+  endsOn?: string;
+  recognitionMonths?: number;
+  paidOn?: string | null;
+  installments?: number;
+  notes?: string;
+}
+
+export interface CapitalMovement {
+  id: string;
+  direction: CapitalDirection;
+  amount: number;
+  occurredOn: string;
+  notes: string | null;
+}
+
+export interface CreateCapitalInput {
+  direction: CapitalDirection;
+  amount: number;
+  occurredOn: string;
+  notes?: string;
+}
+
+export interface MonthResult {
+  salesProfit: number;
+  expenses: number;
+  ownerSalary: number;
+  result: number;
+  isLoss: boolean;
+  /** No salary set: the result is pricing the owner's own work at zero. */
+  ownerSalaryMissing: boolean;
+}
+
+/** Three independent figures. They deliberately do NOT add up to anything. */
+export interface CapitalPosition {
+  contributions: number;
+  withdrawals: number;
+  stillIn: number;
+  inventoryAtCost: number;
+  variantsWithoutCost: number;
+  inventoryIsPartial: boolean;
+}
+
+/**
+ * How far the month's numbers can be trusted.
+ *
+ * Named apart from the `CostCoverage` union above, which is the single flag the
+ * profit engine returns; this is the whole picture the result screen needs to
+ * say WHY it might be reading high.
+ */
+export interface MonthCostCoverage {
+  status: CostCoverage;
+  ordersConsidered: number;
+  ordersMissingCost: number;
+  variantsWithoutCost: number;
+  variantsTotal: number;
+  goodsPurchased: number;
+  cogsRecorded: number;
+}
+
+export interface MonthFinance {
+  month: string;
+  result: MonthResult;
+  capital: CapitalPosition;
+  coverage: MonthCostCoverage;
+  byCategory: { category: ExpenseCategory; amount: number; affectsResult: boolean }[];
+  cashIn: number;
+  cashOut: number;
+}
+
+// --- Cost rules -------------------------------------------------------------
+
+export type CostRuleScope = 'STORE' | 'CATEGORY' | 'PRODUCT' | 'VARIANT';
+export type CostRuleBasis = 'PER_UNIT' | 'PERCENT_OF_PRICE';
+
+export interface CostRule {
+  id: string;
+  /** Also the grouping key: same name replaces, different names add up. */
+  label: string;
+  scope: CostRuleScope;
+  categoryName: string | null;
+  productId: string | null;
+  variantId: string | null;
+  basis: CostRuleBasis;
+  value: number;
+  startsOn: string | null;
+  endsOn: string | null;
+  priority: number;
+  isActive: boolean;
+  notes: string | null;
+}
+
+export interface CreateCostRuleInput {
+  label: string;
+  scope: CostRuleScope;
+  categoryName?: string;
+  productId?: string;
+  variantId?: string;
+  basis: CostRuleBasis;
+  value: number;
+  priority?: number;
+  notes?: string;
 }

@@ -55,12 +55,23 @@ export async function updateStoreSettings(
     };
   }
 
+  const salary = parseMoney(formData.get('ownerMonthlySalary'), 100_000_000);
+  if (salary === 'invalid') {
+    return {
+      ok: false,
+      message: 'Informe um valor válido para o seu salário, ou deixe o campo em branco.',
+    };
+  }
+
   const body: UpdateStoreInput = {
     lowStockThreshold,
     deadStockDays,
     // A blank field is not zero, it is "não quero meta" — and the API reads
     // null as exactly that.
     monthlyRevenueGoal: goal,
+    // Blank means "não defini", not zero — and the month's result says out loud
+    // that it is pricing the owner's work at zero while it stays that way.
+    ownerMonthlySalary: salary,
     // An unticked checkbox is simply absent from FormData; the form always
     // carries this field, so absence IS false.
     shippingIsPassThrough: formData.get('shippingIsPassThrough') !== null,

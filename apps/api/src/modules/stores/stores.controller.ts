@@ -12,6 +12,17 @@ const updateStoreSchema = z.object({
       z.coerce.number().min(0).max(100_000_000).nullish(),
     )
     .optional(),
+  /**
+   * What the owner pays themselves per month. Null clears it, and the month's
+   * result then says out loud that it is pricing their work at zero — which is
+   * what makes every margin on the pricing screen fiction.
+   */
+  ownerMonthlySalary: z
+    .preprocess(
+      (value) => (value === '' ? null : value),
+      z.coerce.number().min(0).max(100_000_000).nullish(),
+    )
+    .optional(),
   shippingIsPassThrough: z.coerce.boolean().optional(),
   deadStockDays: z.coerce.number().int().min(1).max(3650).optional(),
 });

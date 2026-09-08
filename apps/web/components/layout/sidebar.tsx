@@ -7,6 +7,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import {
   Boxes,
   Calculator,
+  Coins,
   ClipboardList,
   Handshake,
   Hourglass,
@@ -81,6 +82,7 @@ const NAV_SECTIONS: NavSection[] = [
   {
     label: 'Dinheiro',
     items: [
+      { href: '/finance', label: 'Resultado do mês', icon: Coins },
       { href: '/pricing', label: 'Precificação', icon: Calculator },
       { href: '/partners', label: 'Parceiros', icon: Handshake },
     ],

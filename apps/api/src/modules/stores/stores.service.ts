@@ -14,6 +14,8 @@ export interface StoreSummary {
   name: string;
   platform: Platform;
   domain: string | null;
+  /** What the owner pays themselves. Exists only in the month's result. */
+  ownerMonthlySalary: number | null;
   currency: string;
   lowStockThreshold: number;
   monthlyRevenueGoal: number | null;
@@ -32,6 +34,8 @@ export interface StoreSummary {
 export interface UpdateStoreInput {
   lowStockThreshold?: number;
   monthlyRevenueGoal?: number | null;
+  /** Null clears it; the month's result then warns it prices the work at zero. */
+  ownerMonthlySalary?: number | null;
   shippingIsPassThrough?: boolean;
   deadStockDays?: number;
 }
@@ -44,6 +48,7 @@ const STORE_SUMMARY_SELECT = {
   currency: true,
   lowStockThreshold: true,
   monthlyRevenueGoal: true,
+  ownerMonthlySalary: true,
   shippingIsPassThrough: true,
   deadStockDays: true,
   isDemo: true,
@@ -83,6 +88,7 @@ export class StoresService {
     const data: Prisma.StoreUpdateInput = {};
     if (input.lowStockThreshold !== undefined) data.lowStockThreshold = input.lowStockThreshold;
     if (input.monthlyRevenueGoal !== undefined) data.monthlyRevenueGoal = input.monthlyRevenueGoal;
+    if (input.ownerMonthlySalary !== undefined) data.ownerMonthlySalary = input.ownerMonthlySalary;
     if (input.shippingIsPassThrough !== undefined) {
       data.shippingIsPassThrough = input.shippingIsPassThrough;
     }
@@ -114,6 +120,8 @@ function toStoreSummary(row: StoreSummaryRow): StoreSummary {
     lowStockThreshold: row.lowStockThreshold,
     monthlyRevenueGoal:
       row.monthlyRevenueGoal === null ? null : Number(row.monthlyRevenueGoal),
+    ownerMonthlySalary:
+      row.ownerMonthlySalary === null ? null : Number(row.ownerMonthlySalary),
     shippingIsPassThrough: row.shippingIsPassThrough,
     deadStockDays: row.deadStockDays,
     isDemo: row.isDemo,

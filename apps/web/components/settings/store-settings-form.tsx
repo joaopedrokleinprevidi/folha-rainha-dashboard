@@ -93,6 +93,36 @@ export function StoreSettingsForm({ store }: { store: StoreSummary }) {
         </div>
 
         <div className="space-y-2">
+          <Label htmlFor="ownerMonthlySalary">Meu salário</Label>
+          <div className="relative">
+            <span
+              className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-sm text-muted-foreground"
+              aria-hidden
+            >
+              R$
+            </span>
+            <Input
+              id="ownerMonthlySalary"
+              name="ownerMonthlySalary"
+              type="number"
+              inputMode="decimal"
+              min={0}
+              max={100000000}
+              step="0.01"
+              defaultValue={store.ownerMonthlySalary ?? ''}
+              placeholder="não definido"
+              className="tabular pr-9 pl-10"
+              aria-describedby="ownerMonthlySalary-hint"
+            />
+          </div>
+          <p id="ownerMonthlySalary-hint" className="text-xs text-muted-foreground">
+            O que o seu trabalho custa por mês. Sai só do Resultado do mês, nunca do caixa —
+            o caixa só se mexe quando você tira dinheiro de verdade. Em branco, o resultado
+            trata o seu trabalho como de graça, e a margem de cada peça vira ficção.
+          </p>
+        </div>
+
+        <div className="space-y-2">
           <Label htmlFor="lowStockThreshold">Alerta de estoque baixo</Label>
           <Input
             id="lowStockThreshold"

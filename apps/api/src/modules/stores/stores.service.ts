@@ -16,6 +16,9 @@ export interface StoreSummary {
   domain: string | null;
   currency: string;
   lowStockThreshold: number;
+  monthlyRevenueGoal: number | null;
+  shippingIsPassThrough: boolean;
+  deadStockDays: number;
   isDemo: boolean;
   lastSyncedAt: string | null;
   connectionStatus: ConnectionStatus | null;
@@ -28,6 +31,9 @@ export interface StoreSummary {
 
 export interface UpdateStoreInput {
   lowStockThreshold?: number;
+  monthlyRevenueGoal?: number | null;
+  shippingIsPassThrough?: boolean;
+  deadStockDays?: number;
 }
 
 const STORE_SUMMARY_SELECT = {
@@ -37,6 +43,9 @@ const STORE_SUMMARY_SELECT = {
   domain: true,
   currency: true,
   lowStockThreshold: true,
+  monthlyRevenueGoal: true,
+  shippingIsPassThrough: true,
+  deadStockDays: true,
   isDemo: true,
   lastSyncedAt: true,
   connection: { select: { status: true } },
@@ -69,11 +78,18 @@ export class StoresService {
     // Never trust the id off the wire: resolve() validates it exists first.
     const id = await this.storeScope.requireId(storeId);
 
-    if (input.lowStockThreshold !== undefined) {
-      await this.prisma.store.update({
-        where: { id },
-        data: { lowStockThreshold: input.lowStockThreshold },
-      });
+    // Only the keys actually sent are written, so a form that edits one
+    // setting cannot blank the others.
+    const data: Prisma.StoreUpdateInput = {};
+    if (input.lowStockThreshold !== undefined) data.lowStockThreshold = input.lowStockThreshold;
+    if (input.monthlyRevenueGoal !== undefined) data.monthlyRevenueGoal = input.monthlyRevenueGoal;
+    if (input.shippingIsPassThrough !== undefined) {
+      data.shippingIsPassThrough = input.shippingIsPassThrough;
+    }
+    if (input.deadStockDays !== undefined) data.deadStockDays = input.deadStockDays;
+
+    if (Object.keys(data).length > 0) {
+      await this.prisma.store.update({ where: { id }, data });
     }
 
     return this.findSummary(id);
@@ -96,6 +112,10 @@ function toStoreSummary(row: StoreSummaryRow): StoreSummary {
     domain: row.domain,
     currency: row.currency,
     lowStockThreshold: row.lowStockThreshold,
+    monthlyRevenueGoal:
+      row.monthlyRevenueGoal === null ? null : Number(row.monthlyRevenueGoal),
+    shippingIsPassThrough: row.shippingIsPassThrough,
+    deadStockDays: row.deadStockDays,
     isDemo: row.isDemo,
     lastSyncedAt: row.lastSyncedAt ? row.lastSyncedAt.toISOString() : null,
     connectionStatus: row.connection?.status ?? null,

@@ -5,6 +5,15 @@ import { StoreSummary, StoresService, UpdateStoreInput } from './stores.service'
 
 const updateStoreSchema = z.object({
   lowStockThreshold: z.coerce.number().int().min(0).max(10_000).optional(),
+  /** null clears the target; the dashboard then prompts instead of drawing a bar. */
+  monthlyRevenueGoal: z
+    .preprocess(
+      (value) => (value === '' ? null : value),
+      z.coerce.number().min(0).max(100_000_000).nullish(),
+    )
+    .optional(),
+  shippingIsPassThrough: z.coerce.boolean().optional(),
+  deadStockDays: z.coerce.number().int().min(1).max(3650).optional(),
 });
 
 const currentStoreQuerySchema = z.object({

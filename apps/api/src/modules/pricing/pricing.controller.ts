@@ -12,20 +12,26 @@ import {
 } from '@nestjs/common';
 import type { Page } from '../../domain/ecommerce/types/pagination';
 import { ZodValidationPipe } from '../../infrastructure/http/zod-validation.pipe';
+import { CostRulesService } from './cost-rules.service';
 import { FeeRulesService, type PaymentFeeRuleDto } from './fee-rules.service';
 import {
+  createCostRuleBody,
   createFeeRuleBody,
   listCostsQuery,
   pricingOverviewQuery,
   productProfitQuery,
   storeScopeQuery,
+  updateCostRuleBody,
   updateCostsBody,
   updateFeeRuleBody,
+  type CostRuleDto,
+  type CreateCostRuleBody,
   type CreateFeeRuleBody,
   type ListCostsQuery,
   type PricingOverviewQuery,
   type ProductProfitQuery,
   type StoreScopeQuery,
+  type UpdateCostRuleBody,
   type UpdateCostsBody,
   type UpdateFeeRuleBody,
 } from './pricing.schemas';
@@ -42,6 +48,7 @@ export class PricingController {
   constructor(
     private readonly pricing: PricingService,
     private readonly feeRules: FeeRulesService,
+    private readonly costRules: CostRulesService,
   ) {}
 
   @Get('overview')
@@ -112,5 +119,46 @@ export class PricingController {
     @Query(new ZodValidationPipe(storeScopeQuery)) query: StoreScopeQuery,
   ): Promise<void> {
     return this.feeRules.remove(id, query.storeId);
+  }
+
+  // --- Cost rules -----------------------------------------------------------
+
+  @Get('cost-rules')
+  listCostRules(
+    @Query(new ZodValidationPipe(storeScopeQuery)) query: StoreScopeQuery,
+  ): Promise<CostRuleDto[]> {
+    return this.costRules.list(query.storeId);
+  }
+
+  /** The categories the catalog actually uses, for the scope picker. */
+  @Get('cost-rules/categories')
+  listCategories(
+    @Query(new ZodValidationPipe(storeScopeQuery)) query: StoreScopeQuery,
+  ): Promise<string[]> {
+    return this.costRules.categories(query.storeId);
+  }
+
+  @Post('cost-rules')
+  createCostRule(
+    @Body(new ZodValidationPipe(createCostRuleBody)) body: CreateCostRuleBody,
+  ): Promise<CostRuleDto> {
+    return this.costRules.create(body);
+  }
+
+  @Patch('cost-rules/:id')
+  updateCostRule(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(updateCostRuleBody)) body: UpdateCostRuleBody,
+  ): Promise<CostRuleDto> {
+    return this.costRules.update(id, body);
+  }
+
+  @Delete('cost-rules/:id')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  removeCostRule(
+    @Param('id') id: string,
+    @Query(new ZodValidationPipe(storeScopeQuery)) query: StoreScopeQuery,
+  ): Promise<void> {
+    return this.costRules.remove(id, query.storeId);
   }
 }

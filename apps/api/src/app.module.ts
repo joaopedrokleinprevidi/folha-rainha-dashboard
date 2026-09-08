@@ -12,6 +12,7 @@ import { InventoryModule } from './modules/inventory/inventory.module';
 import { OperationsModule } from './modules/operations/operations.module';
 import { OrdersModule } from './modules/orders/orders.module';
 import { PartnersModule } from './modules/partners/partners.module';
+import { FinanceModule } from './modules/finance/finance.module';
 import { PricingModule } from './modules/pricing/pricing.module';
 import { ProductsModule } from './modules/products/products.module';
 import { SalesModule } from './modules/sales/sales.module';
@@ -35,6 +36,7 @@ import { SyncModule } from './modules/sync/sync.module';
     InventoryModule,
     AnalyticsModule,
     PricingModule,
+    FinanceModule,
     PartnersModule,
     OperationsModule,
     SyncModule,

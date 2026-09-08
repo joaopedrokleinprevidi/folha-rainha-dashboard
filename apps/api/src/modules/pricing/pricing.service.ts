@@ -22,9 +22,15 @@ import {
   type PaymentMethodKind,
   type ProfitBreakdown,
 } from '../../domain/pricing/profit';
+import {
+  computeRuleCosts,
+  resolveCostRules,
+  type CostRule,
+} from '../../domain/pricing/cost-rules';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { resolveDateRange } from '../analytics/date-range';
 import { StoreScopeService } from '../stores/store-scope.service';
+import { CostRulesService } from './cost-rules.service';
 import {
   FeeRulesService,
   revenueOrdersWhere,
@@ -118,6 +124,7 @@ export interface CostsResponse extends Page<CostRow> {
 
 const PROFIT_ORDER_SELECT = {
   id: true,
+  placedAt: true,
   status: true,
   paymentStatus: true,
   subtotal: true,
@@ -132,7 +139,11 @@ const PROFIT_ORDER_SELECT = {
   items: {
     select: {
       quantity: true,
+      unitPrice: true,
+      productId: true,
+      variantId: true,
       variant: { select: { costPrice: true } },
+      product: { select: { categories: true } },
     },
   },
   feeOverride: true,
@@ -196,6 +207,7 @@ export class PricingService {
     private readonly prisma: PrismaService,
     private readonly storeScope: StoreScopeService,
     private readonly feeRules: FeeRulesService,
+    private readonly costRules: CostRulesService,
   ) {}
 
   // --- Overview -------------------------------------------------------------
@@ -205,7 +217,10 @@ export class PricingService {
     const range = resolveDateRange(query, store.timezone);
     const previous = previousPeriod(range.start, range.end);
 
-    const rules = await this.feeRules.loadForEngine(store.id);
+    const [rules, costRules] = await Promise.all([
+      this.feeRules.loadForEngine(store.id),
+      this.costRules.loadForEngine(store.id),
+    ]);
 
     const [currentOrders, previousOrders, variantsMissingCost] = await Promise.all([
       this.loadProfitOrders(store.id, range, query),
@@ -215,8 +230,8 @@ export class PricingService {
       }),
     ]);
 
-    const current = currentOrders.map((order) => this.priceOrder(order, rules, store));
-    const before = previousOrders.map((order) => this.priceOrder(order, rules, store));
+    const current = currentOrders.map((order) => this.priceOrder(order, rules, store, costRules));
+    const before = previousOrders.map((order) => this.priceOrder(order, rules, store, costRules));
 
     const currentTotal = sumProfit(current.map((priced) => priced.breakdown));
     const previousTotal = sumProfit(before.map((priced) => priced.breakdown));
@@ -400,13 +415,33 @@ export class PricingService {
     order: ProfitOrder,
     rules: FeeRule[],
     store: Store,
+    costRules: CostRule[],
   ): PricedOrder {
     let itemsTotal = 0;
     let itemsWithCost = 0;
     let cogs = 0;
+    let ruleCosts = 0;
 
     for (const item of order.items) {
       itemsTotal += item.quantity;
+
+      // Rules are resolved against the date the order was PLACED, never today:
+      // a packaging cost that went up last month must not rewrite the profit of
+      // a month that already closed.
+      ruleCosts += computeRuleCosts(
+        resolveCostRules(
+          costRules,
+          {
+            categories: item.product?.categories ?? [],
+            productId: item.productId,
+            variantId: item.variantId,
+          },
+          order.placedAt,
+        ),
+        Number(item.unitPrice),
+        item.quantity,
+      ).total;
+
       const unitCost = item.variant?.costPrice;
       // An item with an unknown cost still counts toward itemsTotal: that is
       // what makes the coverage flag say the profit shown is understated.
@@ -444,6 +479,7 @@ export class PricingService {
         paymentFee: computeFee(rule, Number(order.total)),
         commissions,
         adjustments: orderAdjustments(order),
+        ruleCosts,
         shippingIsPassThrough: store.shippingIsPassThrough,
       }),
     };

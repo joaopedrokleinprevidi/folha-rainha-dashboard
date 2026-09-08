@@ -115,6 +115,7 @@ describe('computeProfit', () => {
       paymentFee: 20.16,
       commissions: 15,
       adjustments: 12.5,
+      ruleCosts: 0,
       netProfit: 202.34,
       marginPercent: 44.96,
       grossMarginPercent: 55.56,
@@ -464,6 +465,35 @@ describe('resolveCostCoverage', () => {
   });
 });
 
+// --- costs that come from a rule -------------------------------------------
+
+describe('computeProfit — costs that come from a rule', () => {
+  /**
+   * Packaging, printing, a royalty: real money, and none of it typed into the
+   * variant's `costPrice`. It gets its OWN line rather than being folded into
+   * CMV, because "estampa me custou R$ 340 esse mês" is the question the rules
+   * exist to answer — invisible inside the CMV they answer nothing.
+   */
+  it('subtracts them and reports them as their own line', () => {
+    const breakdown = computeProfit(profitInput({ ruleCosts: 42.5 }));
+
+    expect(breakdown.ruleCosts).toBe(42.5);
+    expect(breakdown.netProfit).toBe(
+      round2(computeProfit(profitInput()).netProfit - 42.5),
+    );
+  });
+
+  it('never folds them into the CMV', () => {
+    const breakdown = computeProfit(profitInput({ cogs: 200, ruleCosts: 42.5 }));
+
+    expect(breakdown.cogs).toBe(200);
+  });
+
+  it('costs nothing when no rule applies', () => {
+    expect(computeProfit(profitInput()).ruleCosts).toBe(0);
+  });
+});
+
 // --- sumProfit -------------------------------------------------------------
 
 describe('sumProfit', () => {
@@ -498,6 +528,7 @@ describe('sumProfit', () => {
       paymentFee: 7,
       commissions: 3,
       adjustments: 5,
+      ruleCosts: 0,
       netProfit: 195,
       marginPercent: 67.24,
       grossMarginPercent: 72.41,
@@ -539,6 +570,7 @@ describe('sumProfit', () => {
       paymentFee: 0,
       commissions: 0,
       adjustments: 0,
+      ruleCosts: 0,
       netProfit: 0,
       marginPercent: null,
       grossMarginPercent: null,

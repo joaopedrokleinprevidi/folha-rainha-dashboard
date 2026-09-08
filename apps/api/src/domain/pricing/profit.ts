@@ -13,7 +13,9 @@
  *   CMV                = Σ (quantidade × custo da variação)
  *   taxa de pagamento  = regra do adquirente aplicada sobre o total pago
  *   comissões          = o que os parceiros ganharam nesse pedido
- *   lucro líquido      = receita líquida - CMV - taxa - comissões
+ *   custos por regra   = embalagem, estampa, royalty — declarados uma vez por
+ *                        categoria ou produto, nunca embutidos no CMV
+ *   lucro líquido      = receita líquida - CMV - taxa - comissões - custos por regra
  *
  * Two distinctions that are easy to get wrong and matter a lot:
  *
@@ -94,6 +96,13 @@ export interface ProfitInput {
    * `netAdjustments()` to build it so the sign convention stays in one place.
    */
   adjustments: number;
+  /**
+   * Costs that came from a CostRule — packaging, printing, a royalty. Real
+   * money that was never typed into the variant's `costPrice`, and which the
+   * operator declared once per category or product instead of three hundred
+   * times by hand. Optional so every existing caller keeps working.
+   */
+  ruleCosts?: number;
   shippingIsPassThrough: boolean;
 }
 
@@ -106,6 +115,8 @@ export interface ProfitBreakdown {
   commissions: number;
   /** Positive means the adjustments cost money; negative means they added. */
   adjustments: number;
+  /** Costs from cost rules, kept as their own line and never folded into CMV. */
+  ruleCosts: number;
   netProfit: number;
   /** netProfit / netRevenue, in percent. Null when there is no revenue. */
   marginPercent: number | null;
@@ -213,8 +224,14 @@ export function computeProfit(input: ProfitInput): ProfitBreakdown {
   const paymentFee = round2(input.paymentFee);
   const commissions = round2(input.commissions);
   const adjustments = round2(input.adjustments);
+  // Its own line, never folded into the CMV: "estampa me custou R$ 340 esse
+  // mês" is the question cost rules exist to answer, and a number hidden inside
+  // the CMV answers nothing.
+  const ruleCosts = round2(input.ruleCosts ?? 0);
 
-  const netProfit = round2(netRevenue - cogs - paymentFee - commissions - adjustments);
+  const netProfit = round2(
+    netRevenue - cogs - paymentFee - commissions - adjustments - ruleCosts,
+  );
   const grossProfit = round2(netRevenue - cogs);
 
   return {
@@ -225,6 +242,7 @@ export function computeProfit(input: ProfitInput): ProfitBreakdown {
     paymentFee,
     commissions,
     adjustments,
+    ruleCosts,
     netProfit,
     marginPercent: netRevenue === 0 ? null : round2((netProfit / netRevenue) * 100),
     grossMarginPercent: netRevenue === 0 ? null : round2((grossProfit / netRevenue) * 100),
@@ -243,6 +261,7 @@ export function sumProfit(breakdowns: readonly ProfitBreakdown[]): ProfitBreakdo
       paymentFee: acc.paymentFee + item.paymentFee,
       commissions: acc.commissions + item.commissions,
       adjustments: acc.adjustments + item.adjustments,
+      ruleCosts: acc.ruleCosts + item.ruleCosts,
       netProfit: acc.netProfit + item.netProfit,
     }),
     {
@@ -253,6 +272,7 @@ export function sumProfit(breakdowns: readonly ProfitBreakdown[]): ProfitBreakdo
       paymentFee: 0,
       commissions: 0,
       adjustments: 0,
+      ruleCosts: 0,
       netProfit: 0,
     },
   );
@@ -278,6 +298,7 @@ export function sumProfit(breakdowns: readonly ProfitBreakdown[]): ProfitBreakdo
     paymentFee: round2(total.paymentFee),
     commissions: round2(total.commissions),
     adjustments: round2(total.adjustments),
+    ruleCosts: round2(total.ruleCosts),
     netProfit,
     marginPercent: netRevenue === 0 ? null : round2((netProfit / netRevenue) * 100),
     grossMarginPercent: netRevenue === 0 ? null : round2((grossProfit / netRevenue) * 100),

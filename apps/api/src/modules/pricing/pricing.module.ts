@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { CostRulesService } from './cost-rules.service';
 import { FeeRulesService } from './fee-rules.service';
 import { PricingController } from './pricing.controller';
 import { PricingService } from './pricing.service';
@@ -13,7 +14,7 @@ import { PricingService } from './pricing.service';
  */
 @Module({
   controllers: [PricingController],
-  providers: [PricingService, FeeRulesService],
-  exports: [PricingService, FeeRulesService],
+  providers: [PricingService, FeeRulesService, CostRulesService],
+  exports: [PricingService, FeeRulesService, CostRulesService],
 })
 export class PricingModule {}

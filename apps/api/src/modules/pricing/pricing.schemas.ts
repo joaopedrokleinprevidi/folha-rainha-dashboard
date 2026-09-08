@@ -262,3 +262,81 @@ export const updateFeeRuleBody = z
   .partial()
   .superRefine(requireOrderedInstallments);
 export type UpdateFeeRuleBody = z.infer<typeof updateFeeRuleBody>;
+
+// --- Cost rules -------------------------------------------------------------
+
+export const COST_RULE_SCOPES = ['STORE', 'CATEGORY', 'PRODUCT', 'VARIANT'] as const;
+export const COST_RULE_BASES = ['PER_UNIT', 'PERCENT_OF_PRICE'] as const;
+
+const costRuleShape = {
+  /**
+   * Also the grouping key. Two rules with the SAME name are the same cost
+   * declared at different levels and the narrowest wins; different names are
+   * different costs and they add up.
+   */
+  label: z.string().trim().min(1).max(80),
+  scope: z.enum(COST_RULE_SCOPES),
+  categoryName: z.string().trim().min(1).max(120).optional(),
+  productId: z.string().min(1).optional(),
+  variantId: z.string().min(1).optional(),
+  basis: z.enum(COST_RULE_BASES),
+  /** Reais per unit, or percent of the unit price. */
+  value: z.coerce.number().min(0).max(1_000_000),
+  startsOn: z.coerce.date().optional(),
+  endsOn: z.coerce.date().optional(),
+  priority: z.coerce.number().int().min(0).max(1000).default(0),
+  isActive: z.coerce.boolean().default(true),
+  notes: z.string().trim().max(2000).optional(),
+  storeId: z.string().min(1).optional(),
+};
+
+/** A rule aimed at nothing would silently never apply — worse than an error. */
+const requireScopeTarget = (
+  value: { scope?: string; categoryName?: string; productId?: string; variantId?: string },
+  ctx: z.RefinementCtx,
+): void => {
+  const required: Record<string, [keyof typeof value, string]> = {
+    CATEGORY: ['categoryName', 'Escolha a categoria em que a regra se aplica.'],
+    PRODUCT: ['productId', 'Escolha o produto em que a regra se aplica.'],
+    VARIANT: ['variantId', 'Escolha a variação em que a regra se aplica.'],
+  };
+
+  const expected = value.scope ? required[value.scope] : undefined;
+  if (!expected) return;
+
+  const [field, message] = expected;
+  if (!value[field]) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message });
+  }
+};
+
+export const createCostRuleBody = z.object(costRuleShape).superRefine(requireScopeTarget);
+export type CreateCostRuleBody = z.infer<typeof createCostRuleBody>;
+
+export const updateCostRuleBody = z.object({
+  label: z.string().trim().min(1).max(80).optional(),
+  value: z.coerce.number().min(0).max(1_000_000).optional(),
+  priority: z.coerce.number().int().min(0).max(1000).optional(),
+  isActive: z.coerce.boolean().optional(),
+  /** Closing a rule is how a value CHANGES. Editing it in place rewrites history. */
+  endsOn: z.coerce.date().nullable().optional(),
+  notes: z.string().trim().max(2000).nullable().optional(),
+  storeId: z.string().min(1).optional(),
+});
+export type UpdateCostRuleBody = z.infer<typeof updateCostRuleBody>;
+
+export interface CostRuleDto {
+  id: string;
+  label: string;
+  scope: (typeof COST_RULE_SCOPES)[number];
+  categoryName: string | null;
+  productId: string | null;
+  variantId: string | null;
+  basis: (typeof COST_RULE_BASES)[number];
+  value: number;
+  startsOn: string | null;
+  endsOn: string | null;
+  priority: number;
+  isActive: boolean;
+  notes: string | null;
+}

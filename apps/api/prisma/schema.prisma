@@ -208,6 +208,16 @@ model Store {
   /// Revenue target for the current month, shown as progress on the dashboard.
   monthlyRevenueGoal Decimal? @db.Decimal(12, 2)
 
+  /// What the owner pays themselves for the work, per month.
+  ///
+  /// It exists ONLY in the month's result and is never materialised as money
+  /// leaving — the cash side moves on the real withdrawal alone. Without it the
+  /// margin on every piece is fiction: R$ 25 "profit" on a shirt pays for forty
+  /// minutes of printing, packing and posting, and the pricing screen would keep
+  /// answering "how much should I charge" with the owner's labour priced at zero.
+  /// Null means not set, and the result says so out loud.
+  ownerMonthlySalary Decimal? @db.Decimal(12, 2)
+
   /// When true, shipping charged to the customer is treated as money passing
   /// through to the carrier and is excluded from both revenue and cost in the
   /// profit engine. Turn it off if the store profits (or loses) on freight.
@@ -235,7 +245,10 @@ model Store {
   commissions CommissionEntry[]
   feeRules    PaymentFeeRule[]
 
-  platformWrites PlatformWrite[]
+  platformWrites   PlatformWrite[]
+  expenses         Expense[]
+  capitalMovements CapitalMovement[]
+  costRules        CostRule[]
 
   @@unique([platform, externalId])
   @@map("stores")
@@ -314,6 +327,7 @@ model Product {
   variants    ProductVariant[]
   orderItems  OrderItem[]
   adjustments OrderAdjustment[]
+  costRules   CostRule[]
 
   @@unique([storeId, externalId])
   @@index([storeId, status])
@@ -357,6 +371,7 @@ model ProductVariant {
 
   orderItems  OrderItem[]
   adjustments OrderAdjustment[]
+  costRules   CostRule[]
 
   @@unique([productId, externalId])
   @@index([sku])
@@ -749,6 +764,200 @@ model PaymentFeeRule {
 
   @@index([storeId, method, isActive])
   @@map("payment_fee_rules")
+}
+
+// --- Money the platform never sees ------------------------------------------
+//
+// The profit engine answers "did this SALE make money". Everything below answers
+// the two questions a beginner actually asks: did the MONTH make money, and how
+// much of my own money is still inside the store.
+
+/// What kind of spend this is.
+///
+/// The treatment is a locked property of the category, never a choice made per
+/// row. The two that do not reduce the month's result are already counted as
+/// CMV when the piece sells, and leaving that call to the operator guarantees
+/// double counting — it is a bookkeeping decision they have no way to get right.
+enum ExpenseCategory {
+  PESSOAS
+  FERRAMENTAS
+  INSUMOS
+  MARKETING
+  EQUIPAMENTO
+  IMPOSTOS
+  /// Freight to SEND to the customer. Reduces the result.
+  FRETE_ENVIO
+  /// Goods bought for resale. Cash only — it becomes CMV when the piece sells.
+  COMPRA_MERCADORIA
+  /// Freight paid to RECEIVE goods. Belongs to the cost of the piece.
+  FRETE_COMPRA
+  OUTROS
+}
+
+enum ExpenseRecurrence {
+  ONE_OFF
+  MONTHLY
+}
+
+/// Where the row came from. Automatic rows are read-only in the interface.
+enum ExpenseSource {
+  MANUAL
+  /// Written by the daily Meta Ads pull, once that integration exists.
+  META_ADS
+}
+
+/// Money the owner moved between their own pocket and the store.
+enum CapitalDirection {
+  CONTRIBUTION
+  WITHDRAWAL
+}
+
+/// One thing the store spent money on.
+///
+/// Two fields that look like one and are deliberately independent:
+/// `recurrence` plus the instalment rows say how the MONEY leaves, and
+/// `recognitionMonths` says over how many months the RESULT carries it. That is
+/// what makes a R$ 3.600 press cost the same either way — twelve card
+/// instalments or one Pix — and it is why there is no `kind` enum here.
+model Expense {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  description String
+  category    ExpenseCategory
+  amount      Decimal @db.Decimal(12, 2)
+
+  recurrence ExpenseRecurrence @default(ONE_OFF)
+
+  /// The month this spend BELONGS to, as the first day of that month in the
+  /// store's timezone. Null only for MONTHLY, which spans a window instead.
+  competenceMonth DateTime? @db.Date
+
+  /// MONTHLY only. Raising a subscription closes the old row and opens a new
+  /// one rather than editing the value, so a month that already closed keeps
+  /// the number it closed with. `endsOn` null means "still running".
+  startsOn DateTime? @db.Date
+  endsOn   DateTime? @db.Date
+
+  /// Over how many months the RESULT spreads this. 1 puts it all in the
+  /// competence month. Never depreciation: the Simples grants no deduction for
+  /// it and it produces a number the owner cannot check against anything.
+  recognitionMonths Int @default(1)
+
+  /// When the money actually left the account. Null means it has not yet.
+  paidOn DateTime? @db.Date
+
+  /// Materialised instalments share this id, which turns "faltam 8 de 12" into
+  /// a COUNT and lets one instalment be brought forward, delayed or paid at a
+  /// different value without touching the others.
+  installmentGroup String?
+  installmentIndex Int?
+  installmentCount Int?
+
+  source ExpenseSource @default(MANUAL)
+  notes  String?       @db.Text
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([storeId, competenceMonth])
+  @@index([storeId, paidOn])
+  @@index([storeId, installmentGroup])
+  @@map("expenses")
+}
+
+/// The owner putting their own money in, or taking it out.
+///
+/// Deliberately NOT an expense: an aporte is not a cost, and counting it as one
+/// would make the store look like it lost money it never spent. It is also the
+/// only alternative to the operator inventing a fake MANUAL order for the
+/// R$ 3.000 they put in — which the schema would happily accept, and which
+/// would then poison revenue, ticket médio and the month's goal.
+model CapitalMovement {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  direction  CapitalDirection
+  amount     Decimal          @db.Decimal(12, 2)
+  occurredOn DateTime         @db.Date
+  notes      String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([storeId, occurredOn])
+  @@map("capital_movements")
+}
+
+/// How specifically a cost rule is aimed.
+///
+/// The narrowest match wins and REPLACES the broader one — rules from different
+/// scopes never add up. Adding them would let "packaging, store-wide" and
+/// "packaging, mugs" both charge for the same box, and nothing in the total
+/// would look wrong.
+enum CostRuleScope {
+  STORE
+  CATEGORY
+  PRODUCT
+  VARIANT
+}
+
+enum CostRuleBasis {
+  /// Reais per unit sold.
+  PER_UNIT
+  /// Percent of the unit's selling price.
+  PERCENT_OF_PRICE
+}
+
+/// A cost that applies to every sale of something, without being typed into
+/// each variant's `costPrice`.
+///
+/// `costPrice` is one opaque number per variation: it cannot say "shirt = 18 of
+/// fabric + 7 of print + 2 of packaging", and it has no notion of a category, so
+/// packaging going up means reopening three hundred rows by hand.
+///
+/// Resolution copies `resolveFeeRule()` in domain/pricing/profit.ts, which
+/// already works and which the operator already understands: most specific
+/// wins, `priority` breaks a tie within a scope.
+model CostRule {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  label String
+  scope CostRuleScope
+
+  /// Filled according to `scope`: a name out of `Product.categories` for
+  /// CATEGORY, our own id for PRODUCT and VARIANT, nothing for STORE.
+  categoryName String?
+  productId    String?
+  product      Product?        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  variantId    String?
+  variant      ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  basis CostRuleBasis
+  /// Reais for PER_UNIT, percent for PERCENT_OF_PRICE. Three decimals so a
+  /// percentage like 8.375 survives.
+  value Decimal @db.Decimal(12, 3)
+
+  /// Changing a value closes the old rule and opens a new one, so the profit of
+  /// a month that already closed never moves. Null `startsOn` means "always
+  /// applied"; null `endsOn` means "still applies".
+  startsOn DateTime? @db.Date
+  endsOn   DateTime? @db.Date
+
+  priority Int     @default(0)
+  isActive Boolean @default(true)
+  notes    String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([storeId, isActive])
+  @@index([storeId, scope])
+  @@map("cost_rules")
 }
 
 // --- Operations ------------------------------------------------------------

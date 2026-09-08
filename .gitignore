@@ -7,10 +7,11 @@ coverage/
 *.tsbuildinfo
 /assets
 .env
+.env.*
 .env.local
 .env.*.local
 !.env.example
-
+.env.infra
 .vercel
 .DS_Store
 Thumbs.db

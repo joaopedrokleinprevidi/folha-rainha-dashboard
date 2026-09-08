@@ -17,7 +17,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import type { ProductStatus } from '@/types/api';
+import type { ProductStatus, UpdateProductInput } from '@/types/api';
 
 const STATUS_VALUES: ProductStatus[] = ['ACTIVE', 'DRAFT', 'ARCHIVED'];
 
@@ -72,16 +72,25 @@ export function ProductEditForm({ productId, name, description, status }: Produc
       return;
     }
 
+    // Only what changed. Sending `status` on a save that only fixed a typo in
+    // the name would push our last-synced visibility back to the store, and
+    // re-publish a product the owner had just hidden in the platform's admin.
+    const input: UpdateProductInput = {};
+    if (trimmedName !== saved.name) input.name = trimmedName;
+    if (form.description !== saved.description) {
+      input.description = form.description.trim() === '' ? null : form.description;
+    }
+    if (form.status !== saved.status) input.status = form.status;
+
+    if (Object.keys(input).length === 0) return;
+
     setError(null);
     startTransition(async () => {
-      const result = await updateProduct(productId, {
-        name: trimmedName,
-        description: form.description.trim() === '' ? null : form.description,
-        status: form.status,
-      });
+      const result = await updateProduct(productId, input);
 
       if (result.ok) {
-        toast.success('Produto atualizado.');
+        if (result.warning) toast.warning(result.warning);
+        else toast.success('Produto atualizado.');
       } else {
         setError(result.message);
         toast.error(result.message);

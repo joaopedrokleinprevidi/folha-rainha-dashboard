@@ -173,9 +173,10 @@ function ShippingSwitch({ defaultChecked }: { defaultChecked: boolean }) {
       <span className="min-w-0 space-y-1">
         <span className="block text-sm leading-none font-medium">Frete é repasse</span>
         <span className="block text-xs text-muted-foreground">
-          Ligado, o frete cobrado do cliente é apenas repassado à transportadora e fica fora do
-          faturamento e do lucro. Desligado, ele entra como receita e o custo do envio entra como
-          despesa.
+          Ligado, o frete cobrado do cliente é tratado como repasse à transportadora e fica fora do
+          cálculo de lucro. Desligado, ele entra como receita no lucro. Em nenhum dos dois casos o
+          custo pago à transportadora é subtraído — isso ainda não existe no sistema. O faturamento
+          sempre inclui o frete, porque usa o total do pedido.
         </span>
       </span>
     </label>

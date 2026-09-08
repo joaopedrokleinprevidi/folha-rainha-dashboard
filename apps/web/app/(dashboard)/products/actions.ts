@@ -5,7 +5,15 @@ import { revalidatePath } from 'next/cache';
 import { ApiRequestError, apiFetch } from '@/lib/api';
 import type { ProductDetail, UpdateProductInput, UpdateVariantInput } from '@/types/api';
 
-export type ActionResult = { ok: true } | { ok: false; message: string };
+/**
+ * `warning` carries the one outcome that is neither success nor failure: the
+ * store accepted the change but we could not read back what it now holds. The
+ * edit IS live on the storefront, so the screen must not say it failed — and
+ * must not say a plain "salvo" either.
+ */
+export type ActionResult =
+  | { ok: true; warning?: string }
+  | { ok: false; message: string };
 
 const GENERIC_ERROR = 'Não foi possível salvar as alterações. Tente novamente.';
 
@@ -35,11 +43,12 @@ export async function updateProduct(
   productId: string,
   input: UpdateProductInput,
 ): Promise<ActionResult> {
+  let detail: ProductDetail;
   try {
-    await apiFetch<ProductDetail>(`/products/${encodeURIComponent(productId)}`, {
-      method: 'PATCH',
-      body: input,
-    });
+    detail = await apiFetch<ProductDetail>(
+      `/products/${encodeURIComponent(productId)}`,
+      { method: 'PATCH', body: input },
+    );
   } catch (error) {
     if (isRedirectError(error)) throw error;
     return { ok: false, message: toMessage(error) };
@@ -47,7 +56,7 @@ export async function updateProduct(
 
   revalidatePath('/products');
   revalidatePath(`/products/${productId}`);
-  return { ok: true };
+  return { ok: true, warning: detail.warning };
 }
 
 export async function updateVariant(
@@ -55,8 +64,9 @@ export async function updateVariant(
   variantId: string,
   input: UpdateVariantInput,
 ): Promise<ActionResult> {
+  let detail: ProductDetail;
   try {
-    await apiFetch<ProductDetail>(
+    detail = await apiFetch<ProductDetail>(
       `/products/${encodeURIComponent(productId)}/variants/${encodeURIComponent(variantId)}`,
       { method: 'PATCH', body: input },
     );
@@ -69,5 +79,5 @@ export async function updateVariant(
   revalidatePath(`/products/${productId}`);
   // Price and stock both feed the inventory read model.
   revalidatePath('/inventory');
-  return { ok: true };
+  return { ok: true, warning: detail.warning };
 }

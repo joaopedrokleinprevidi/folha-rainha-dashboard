@@ -17,7 +17,11 @@ import {
   type PageRequest,
 } from '../../domain/ecommerce/types/pagination';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
-import { PlatformWriter } from '../integrations/platform-writer.service';
+import {
+  PlatformWriter,
+  pickPrevious,
+  type WriteActor,
+} from '../integrations/platform-writer.service';
 import { StoreScopeService } from '../stores/store-scope.service';
 import type {
   ListProductsQuery,
@@ -84,6 +88,12 @@ export interface ProductDetail extends ProductListItem {
     unitsSold: number;
     revenue: number;
   };
+  /**
+   * Present only on a write that reached the platform but could not be read
+   * back. The edit WAS applied to the storefront; the panel may be showing a
+   * stale aggregate until the next sync. Absent on every read.
+   */
+  warning?: string;
 }
 
 type ProductWithVariants = Product & { variants: ProductVariant[] };
@@ -170,11 +180,20 @@ export class ProductsService {
     id: string,
     body: UpdateProductBody,
     storeId?: string,
+    actor?: WriteActor,
   ): Promise<ProductDetail> {
     const store = await this.storeScope.resolve(storeId);
     const existing = await this.prisma.product.findFirst({
       where: { id, storeId: store.id },
-      select: { id: true, externalId: true },
+      // name/description/status are read so the outbound ledger can record what
+      // the fields held BEFORE the write. Without that, "put it back" is guesswork.
+      select: {
+        id: true,
+        externalId: true,
+        name: true,
+        description: true,
+        status: true,
+      },
     });
     if (!existing) throw new NotFoundException('Produto não encontrado.');
 
@@ -183,12 +202,23 @@ export class ProductsService {
     if (body.description !== undefined) data.description = body.description;
     if (body.status !== undefined) data.status = body.status;
 
+    let warning: string | undefined;
+
     if (Object.keys(data).length > 0) {
-      await this.platform.pushProduct(store.id, existing.externalId, {
-        ...(body.name !== undefined ? { name: body.name } : {}),
-        ...(body.description !== undefined ? { description: body.description } : {}),
-        ...(body.status !== undefined ? { status: body.status } : {}),
-      });
+      const outcome = await this.platform.pushProduct(
+        store.id,
+        existing.externalId,
+        {
+          ...(body.name !== undefined ? { name: body.name } : {}),
+          ...(body.description !== undefined ? { description: body.description } : {}),
+          ...(body.status !== undefined ? { status: body.status } : {}),
+        },
+        {
+          userId: actor?.userId ?? null,
+          previousValues: pickPrevious(existing, Object.keys(data)),
+        },
+      );
+      warning = outcome.warning;
 
       await this.prisma.product.update({ where: { id }, data });
       this.logger.log(
@@ -196,7 +226,7 @@ export class ProductsService {
       );
     }
 
-    return this.detail(store, id);
+    return { ...(await this.detail(store, id)), warning };
   }
 
   /** Same push-then-save rule as `update`. */
@@ -205,11 +235,23 @@ export class ProductsService {
     variantId: string,
     body: UpdateVariantBody,
     storeId?: string,
+    actor?: WriteActor,
   ): Promise<ProductDetail> {
     const store = await this.storeScope.resolve(storeId);
     const variant = await this.prisma.productVariant.findFirst({
       where: { id: variantId, productId, product: { storeId: store.id } },
-      select: { id: true, externalId: true, product: { select: { externalId: true } } },
+      select: {
+        id: true,
+        externalId: true,
+        // Read for the outbound ledger: these are the values the platform held
+        // before the write, and the only basis for undoing a wrong one.
+        price: true,
+        compareAtPrice: true,
+        costPrice: true,
+        stock: true,
+        sku: true,
+        product: { select: { externalId: true } },
+      },
     });
     if (!variant) throw new NotFoundException('Variação não encontrada.');
 
@@ -222,8 +264,10 @@ export class ProductsService {
     if (body.stock !== undefined) data.stock = body.stock;
     if (body.sku !== undefined) data.sku = body.sku;
 
+    let warning: string | undefined;
+
     if (Object.keys(data).length > 0) {
-      await this.platform.pushVariant(
+      const outcome = await this.platform.pushVariant(
         store.id,
         variant.product.externalId,
         variant.externalId,
@@ -235,7 +279,12 @@ export class ProductsService {
           ...(body.stock !== undefined ? { stock: body.stock } : {}),
           ...(body.sku !== undefined ? { sku: body.sku } : {}),
         },
+        {
+          userId: actor?.userId ?? null,
+          previousValues: pickPrevious(variant, Object.keys(data)),
+        },
       );
+      warning = outcome.warning;
 
       await this.prisma.productVariant.update({ where: { id: variantId }, data });
       this.logger.log(
@@ -243,7 +292,7 @@ export class ProductsService {
       );
     }
 
-    return this.detail(store, productId);
+    return { ...(await this.detail(store, productId)), warning };
   }
 
   // --- Internals -----------------------------------------------------------

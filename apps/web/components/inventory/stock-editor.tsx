@@ -61,7 +61,8 @@ export function StockEditor({
       const result = await updateStock(variantId, parsed, productId);
       if (result.ok) {
         setCommitted(parsed);
-        toast.success(`Estoque atualizado: ${label}`);
+        if (result.warning) toast.warning(result.warning);
+        else toast.success(`Estoque atualizado: ${label}`);
       } else {
         setValue(toInputValue(stock));
         toast.error(result.message);

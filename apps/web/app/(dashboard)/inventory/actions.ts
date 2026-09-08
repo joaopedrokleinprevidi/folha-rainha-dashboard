@@ -5,7 +5,14 @@ import { revalidatePath } from 'next/cache';
 import { ApiRequestError, apiFetch } from '@/lib/api';
 import type { InventoryRow } from '@/types/api';
 
-export type ActionResult = { ok: true } | { ok: false; message: string };
+/**
+ * `warning` is the outcome that is neither success nor failure: the store took
+ * the change but we could not read back what it now holds. The shelf number IS
+ * live on the storefront, so this must not be reported as an error.
+ */
+export type ActionResult =
+  | { ok: true; warning?: string }
+  | { ok: false; message: string };
 
 const GENERIC_ERROR = 'Não foi possível atualizar o estoque. Tente novamente.';
 
@@ -36,8 +43,9 @@ export async function updateStock(
     return { ok: false, message: 'O estoque precisa ser um número inteiro igual ou maior que zero.' };
   }
 
+  let row: InventoryRow;
   try {
-    await apiFetch<InventoryRow>(`/inventory/${encodeURIComponent(variantId)}`, {
+    row = await apiFetch<InventoryRow>(`/inventory/${encodeURIComponent(variantId)}`, {
       method: 'PATCH',
       body: { stock },
     });
@@ -49,5 +57,5 @@ export async function updateStock(
   revalidatePath('/inventory');
   revalidatePath('/products');
   if (productId) revalidatePath(`/products/${productId}`);
-  return { ok: true };
+  return { ok: true, warning: row.warning };
 }

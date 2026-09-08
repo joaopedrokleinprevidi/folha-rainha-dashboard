@@ -179,6 +179,8 @@ model User {
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
+  platformWrites PlatformWrite[]
+
   @@map("users")
 }
 
@@ -232,6 +234,8 @@ model Store {
   partners    Partner[]
   commissions CommissionEntry[]
   feeRules    PaymentFeeRule[]
+
+  platformWrites PlatformWrite[]
 
   @@unique([platform, externalId])
   @@map("stores")
@@ -748,6 +752,70 @@ model PaymentFeeRule {
 }
 
 // --- Operations ------------------------------------------------------------
+
+/// What resource a write targeted on the platform.
+enum PlatformWriteResource {
+  PRODUCT
+  VARIANT
+}
+
+enum PlatformWriteStatus {
+  /// The request left and no outcome was ever recorded. This is the row that
+  /// matters: the platform may hold a value the dashboard does not know about.
+  PENDING
+  /// Accepted, and we read back what the platform now holds.
+  APPLIED
+  /// Accepted, but the read-back failed. The store changed; the dashboard may
+  /// disagree with it until the next sync.
+  UNVERIFIED
+  /// Refused by the platform. Nothing changed on either side.
+  REJECTED
+  /// Refused before leaving: writes are switched off, or the store has no
+  /// live connection.
+  BLOCKED
+}
+
+/// Every change this dashboard sent OUT to a platform, and what came back.
+///
+/// It exists to answer the question asked after a wrong price shows up in a
+/// storefront: who changed it, when, and what was it before? Nothing else can
+/// answer it — `SyncRun` and `WebhookEvent` record the INBOUND direction only,
+/// and a Logger line on a serverless host is gone by the time anyone asks.
+///
+/// The row is written BEFORE the request leaves, so a write that dies mid
+/// flight still leaves a trace. `previousValues` is what makes putting it back
+/// possible at all.
+model PlatformWrite {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  /// Who clicked. Null when no session was behind the write (a job, a script).
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  resource PlatformWriteResource
+  /// The PLATFORM's id for what was written, not ours.
+  externalId String
+
+  /// The patch we sent, exactly as the core produced it.
+  patch Json
+  /// What those same fields held locally just before the write.
+  previousValues Json?
+
+  status         PlatformWriteStatus @default(PENDING)
+  /// HTTP status the platform answered, when it answered at all.
+  responseStatus Int?
+  /// Failure detail, already in the words the operator was shown.
+  error String? @db.Text
+
+  createdAt   DateTime  @default(now())
+  completedAt DateTime?
+
+  @@index([storeId, createdAt])
+  @@index([storeId, resource, externalId])
+  @@map("platform_writes")
+}
 
 model SyncRun {
   id      String @id @default(cuid())

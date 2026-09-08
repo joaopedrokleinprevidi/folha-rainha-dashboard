@@ -165,6 +165,12 @@ export interface ProductDetail extends ProductListItem {
     unitsSold: number;
     revenue: number;
   };
+  /**
+   * Only on the response to a write that reached the platform but could not be
+   * read back. The change IS live on the storefront; this panel may be showing
+   * a stale aggregate until the next sync. Never present on a read.
+   */
+  warning?: string;
 }
 
 export interface UpdateProductInput {
@@ -415,6 +421,12 @@ export interface InventoryRow {
   stockManaged: boolean;
   level: StockLevel;
   status: ProductStatus;
+  /**
+   * Only on the response to a write that reached the platform but could not be
+   * read back. The storefront WAS changed; this panel may be stale until the
+   * next sync. Never present on a read.
+   */
+  warning?: string;
 }
 
 export interface InventorySummary {

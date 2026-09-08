@@ -31,6 +31,30 @@ const envSchema = z.object({
   /** Extra allowed origins, comma separated (preview deploys, etc). */
   EXTRA_CORS_ORIGINS: z.string().default(''),
 
+  /**
+   * The kill switch for everything this dashboard sends OUT to a platform.
+   *
+   * Set it to false and every price, stock and product write becomes a no-op
+   * that is recorded as BLOCKED — the dashboard stays fully readable. It
+   * defaults to true so that turning it on is never a deploy step, but it is
+   * the only way to stop outbound writes without disconnecting the store and
+   * losing the credentials.
+   */
+  PLATFORM_WRITES_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((value) => value === 'true'),
+
+  /**
+   * Ceiling on writes leaving for one store per minute.
+   *
+   * Nothing else bounds them: the client's request spacing is per-instance and
+   * a fresh client is built for every push, so N concurrent edits mean N
+   * concurrent requests. A store this size never legitimately writes more than
+   * a handful a minute, and a run away loop is exactly what this must survive.
+   */
+  PLATFORM_WRITE_MAX_PER_MINUTE: z.coerce.number().int().positive().default(60),
+
   NUVEMSHOP_CLIENT_ID: z.string().optional(),
   NUVEMSHOP_CLIENT_SECRET: z.string().optional(),
   /** Contact required by Nuvemshop in the User-Agent header. */

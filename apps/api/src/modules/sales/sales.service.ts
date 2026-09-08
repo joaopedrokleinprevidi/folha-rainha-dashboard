@@ -208,7 +208,7 @@ export class SalesService {
         });
       }
 
-      await this.consumeStock(tx, consumption, lines);
+      await this.consumeStock(tx, store.id, consumption, lines);
 
       return order.id;
     }, TRANSACTION_OPTIONS);
@@ -455,6 +455,7 @@ export class SalesService {
    */
   private async consumeStock(
     tx: Prisma.TransactionClient,
+    storeId: string,
     consumption: Map<string, number>,
     lines: SaleLine[],
   ): Promise<void> {
@@ -463,8 +464,17 @@ export class SalesService {
     const byVariant = new Map(lines.map((line) => [line.variant.id, line.variant]));
 
     for (const [variantId, quantity] of consumption) {
+      // `product: { storeId }` is redundant today — the lines were priced with
+      // the store's scope already — but its absence was the only asymmetry with
+      // `restoreStock`, and an unscoped write is a step in the dark waiting for
+      // someone to reorder the calls above it.
       const { count } = await tx.productVariant.updateMany({
-        where: { id: variantId, stockManaged: true, stock: { gte: quantity } },
+        where: {
+          id: variantId,
+          product: { storeId },
+          stockManaged: true,
+          stock: { gte: quantity },
+        },
         data: { stock: { decrement: quantity } },
       });
 

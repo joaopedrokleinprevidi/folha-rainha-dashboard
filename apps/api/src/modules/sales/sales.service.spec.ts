@@ -133,8 +133,15 @@ describe('SalesService.create — stock', () => {
     expect(productVariant.updateMany).toHaveBeenCalledTimes(1);
     expect(productVariant.updateMany).toHaveBeenCalledWith({
       // Read and write in one statement: a sync that lowers the stock between
-      // the pre-check and this update cannot slip through.
-      where: { id: 'v1', stockManaged: true, stock: { gte: 3 } },
+      // the pre-check and this update cannot slip through. `product.storeId` is
+      // there so this write is scoped exactly like `restoreStock` — the two used
+      // to disagree, which is a trap for whoever reorders the calls above.
+      where: {
+        id: 'v1',
+        product: { storeId: 'store-1' },
+        stockManaged: true,
+        stock: { gte: 3 },
+      },
       data: { stock: { decrement: 3 } },
     });
   });
@@ -153,7 +160,12 @@ describe('SalesService.create — stock', () => {
 
     expect(productVariant.updateMany).toHaveBeenCalledTimes(1);
     expect(productVariant.updateMany).toHaveBeenCalledWith({
-      where: { id: 'v1', stockManaged: true, stock: { gte: 5 } },
+      where: {
+        id: 'v1',
+        product: { storeId: 'store-1' },
+        stockManaged: true,
+        stock: { gte: 5 },
+      },
       data: { stock: { decrement: 5 } },
     });
   });

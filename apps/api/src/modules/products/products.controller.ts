@@ -1,4 +1,5 @@
 import { Body, Controller, Get, Param, Patch, Query } from '@nestjs/common';
+import { CurrentUser, type AuthenticatedUser } from '../auth/auth.constants';
 import type { Page } from '../../domain/ecommerce/types/pagination';
 import { ZodValidationPipe } from '../../infrastructure/http/zod-validation.pipe';
 import {
@@ -41,8 +42,9 @@ export class ProductsController {
     @Param('id') id: string,
     @Body(new ZodValidationPipe(updateProductBody)) body: UpdateProductBody,
     @Query(new ZodValidationPipe(storeScopeQuery)) query: StoreScopeQuery,
+    @CurrentUser() user: AuthenticatedUser,
   ): Promise<ProductDetail> {
-    return this.products.update(id, body, query.storeId);
+    return this.products.update(id, body, query.storeId, { userId: user.id });
   }
 
   @Patch(':id/variants/:variantId')
@@ -51,7 +53,10 @@ export class ProductsController {
     @Param('variantId') variantId: string,
     @Body(new ZodValidationPipe(updateVariantBody)) body: UpdateVariantBody,
     @Query(new ZodValidationPipe(storeScopeQuery)) query: StoreScopeQuery,
+    @CurrentUser() user: AuthenticatedUser,
   ): Promise<ProductDetail> {
-    return this.products.updateVariant(id, variantId, body, query.storeId);
+    return this.products.updateVariant(id, variantId, body, query.storeId, {
+      userId: user.id,
+    });
   }
 }

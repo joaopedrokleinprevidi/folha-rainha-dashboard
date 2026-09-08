@@ -107,6 +107,32 @@ export interface WebhookRegistration {
 }
 
 /**
+ * The write reached the platform and was applied, but we could not read back
+ * what the platform now holds.
+ *
+ * This exists because "the write failed" and "we don't know what the write
+ * did" have opposite consequences for the operator. A failed write means
+ * nothing changed and retrying is safe. An unverified write means the store
+ * ALREADY changed — telling the operator "nothing was saved" makes them retry
+ * and change the storefront a second time, and leaves the dashboard showing a
+ * value the store no longer has.
+ *
+ * An adapter throws this only after the mutating request itself succeeded.
+ * Callers should treat the patch as applied: persist it locally and tell the
+ * operator to sync, rather than reporting a failure.
+ */
+export class PlatformWriteUnverifiedError extends Error {
+  constructor(
+    /** Human-readable cause of the failed read-back, already in pt-BR. */
+    message: string,
+    readonly cause?: unknown,
+  ) {
+    super(message);
+    this.name = 'PlatformWriteUnverifiedError';
+  }
+}
+
+/**
  * Verifying and decoding platform webhooks. Kept separate from
  * `EcommerceAdapter` because it runs BEFORE a store is identified — the
  * signature is what tells us the request is trustworthy in the first place,

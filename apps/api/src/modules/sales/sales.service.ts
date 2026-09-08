@@ -13,6 +13,7 @@ import { REVENUE_PAYMENT_STATUSES } from '../../domain/ecommerce/metrics';
 import { round2 } from '../../domain/pricing/profit';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { CommissionEngineService } from '../commissions/commission-engine.service';
+import { PlatformWriter } from '../integrations/platform-writer.service';
 import {
   orderDetailSelect,
   toOrderDetail,
@@ -67,6 +68,14 @@ const VARIANT_SELECT = {
 type SaleVariant = Prisma.ProductVariantGetPayload<{ select: typeof VARIANT_SELECT }>;
 
 /** One priced line, already carrying the history it must keep forever. */
+/** A consumed variant, as the row reads AFTER the decrement committed. */
+interface ShelfRow {
+  id: string;
+  externalId: string;
+  stock: number | null;
+  product: { externalId: string };
+}
+
 interface SaleLine {
   variant: SaleVariant;
   quantity: number;
@@ -89,6 +98,7 @@ export class SalesService {
     private readonly prisma: PrismaService,
     private readonly storeScope: StoreScopeService,
     private readonly commissionEngine: CommissionEngineService,
+    private readonly platform: PlatformWriter,
   ) {}
 
   // --- Create ---------------------------------------------------------------
@@ -118,7 +128,7 @@ export class SalesService {
       ? await this.resolveCoupon(store.id, body.couponCode)
       : null;
 
-    const orderId = await this.prisma.$transaction(async (tx) => {
+    const { orderId, shelf } = await this.prisma.$transaction(async (tx) => {
       // Serialises number allocation for this store: `number` continues the
       // sequence the operator already reads on the storefront, and two sales
       // typed in at the same moment must not both claim the same one.
@@ -210,7 +220,27 @@ export class SalesService {
 
       await this.consumeStock(tx, store.id, consumption, lines);
 
-      return order.id;
+      // Read back INSIDE the transaction. The decrement above guards with
+      // `stock >= quantity` against whatever the row actually held, which can
+      // be lower than the number we priced with — so only the post-UPDATE row
+      // knows what the storefront must be told.
+      const shelf =
+        consumption.size === 0
+          ? []
+          : await tx.productVariant.findMany({
+              where: {
+                id: { in: [...consumption.keys()] },
+                product: { storeId: store.id },
+              },
+              select: {
+                id: true,
+                externalId: true,
+                stock: true,
+                product: { select: { externalId: true } },
+              },
+            });
+
+      return { orderId: order.id, shelf };
     }, TRANSACTION_OPTIONS);
 
     if (coupon) {
@@ -219,11 +249,67 @@ export class SalesService {
       await this.commissionEngine.recalculateForOrder(orderId);
     }
 
+    const warning = await this.pushShelf(store.id, shelf, consumption, lines);
+
     this.logger.log(
       `Venda manual registrada (${body.channel}, ${lines.length} item(ns), ${brl(total)}).`,
     );
 
-    return this.detail(orderId, store.id);
+    return { ...(await this.detail(orderId, store.id)), warning };
+  }
+
+  /**
+   * Tells the storefront what the shelf now holds.
+   *
+   * Without this a counter sale is a lie with a delay on it: the storefront
+   * keeps offering pieces already in someone's bag, and the next sync
+   * overwrites our number with the platform's, so the decrement disappears
+   * without an error anywhere.
+   *
+   * Deliberately AFTER the transaction, and deliberately not fatal. The sale
+   * happened at the counter — refusing it because the platform was unreachable
+   * would lose money that was really taken. A refusal leaves the sale standing,
+   * comes back as a sentence naming the pieces, and stays in `platform_writes`
+   * as a REJECTED row.
+   *
+   * The number sent is ABSOLUTE, never a delta, so a retry cannot subtract
+   * twice.
+   */
+  private async pushShelf(
+    storeId: string,
+    shelf: ShelfRow[],
+    consumption: Map<string, number>,
+    lines: SaleLine[],
+  ): Promise<string | undefined> {
+    if (shelf.length === 0) return undefined;
+
+    const byVariant = new Map(lines.map((line) => [line.variant.id, line.variant]));
+    const failed: string[] = [];
+
+    for (const row of shelf) {
+      // An untracked variant has no number the storefront would accept.
+      if (row.stock === null) continue;
+
+      try {
+        await this.platform.pushVariant(
+          storeId,
+          row.product.externalId,
+          row.externalId,
+          { stock: row.stock },
+          { previousValues: { stock: row.stock + (consumption.get(row.id) ?? 0) } },
+        );
+      } catch {
+        const variant = byVariant.get(row.id);
+        failed.push(variant ? variantLabel(variant) : row.externalId);
+      }
+    }
+
+    if (failed.length === 0) return undefined;
+
+    return (
+      `A venda foi registrada, mas a baixa de estoque não chegou à loja em: ${failed.join('; ')}. ` +
+      'Ajuste o estoque na plataforma ou sincronize.'
+    );
   }
 
   // --- Update ---------------------------------------------------------------

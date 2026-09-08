@@ -267,6 +267,12 @@ export interface OrderDetail extends OrderListItem {
   notes: string | null;
   /** Money lines the platform knows nothing about. */
   adjustments: OrderAdjustmentDto[];
+  /**
+   * Only on the response to a manual sale whose stock decrement did not reach
+   * the storefront. The sale IS registered; the shelf on the platform is not,
+   * and the next sync will overwrite the local decrement. Never on a read.
+   */
+  warning?: string;
   /** Their net effect on profit: positive costs money, negative adds it. */
   adjustmentsTotal: number;
 }

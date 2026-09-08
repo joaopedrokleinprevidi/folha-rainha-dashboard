@@ -27,6 +27,7 @@ import {
   PaymentStatus,
 } from '../src/domain/ecommerce/entities';
 import { isRevenueOrder } from '../src/domain/ecommerce/metrics';
+import { computeCommission } from '../src/domain/pricing/profit';
 import realCatalog from './catalog.json';
 
 // ---------------------------------------------------------------------------
@@ -666,6 +667,11 @@ interface BuiltOrder {
   totalCents: number;
   countsAsRevenue: boolean;
   isRepeatPurchase: boolean;
+  /** The influencer code used, if any — drives OrderCoupon and the commission. */
+  couponCode: string | null;
+  couponDiscountCents: number;
+  subtotalCents: number;
+  discountCents: number;
 }
 
 function buildCatalog(): BuiltProduct[] {
@@ -793,6 +799,58 @@ function buildCustomers(): BuiltCustomer[] {
 
   return customers;
 }
+
+/**
+ * The store's real influencer programme: two coupons, each giving the customer
+ * 10% off and owing the influencer 10% of that discount back.
+ */
+const DEMO_PARTNERS = [
+  {
+    key: 'emanandoaxe',
+    name: 'Emanando Axé',
+    handle: '@emanandoaxe',
+    email: 'contato@emanandoaxe.com.br',
+    phone: '(11) 98812-4477',
+    couponCode: 'emanandoaxe',
+  },
+  {
+    key: 'jotinhaumbanda',
+    name: 'Jotinha Umbanda',
+    handle: '@jotinhaumbanda',
+    email: 'parcerias@jotinhaumbanda.com.br',
+    phone: '(21) 99145-3320',
+    couponCode: 'jotinhaumbanda',
+  },
+] as const;
+
+const COUPON_DISCOUNT_PERCENT = 10;
+const COUPON_COMMISSION_PERCENT = 10;
+/** Share of orders that came through an influencer's code. */
+const COUPON_ORDER_RATE = 0.17;
+/** The classic Brazilian "pague no Pix e ganhe 5%". */
+const PIX_DISCOUNT_PERCENT = 5;
+
+const CARD_BRANDS: WeightedEntries<string> = [
+  ['Visa', 5],
+  ['Mastercard', 5],
+  ['Elo', 2],
+  ['American Express', 1],
+  ['Hipercard', 1],
+] as const;
+
+/**
+ * Starting fee rules for a Brazilian store. Deliberately realistic but clearly
+ * labelled as estimates — the operator has to confirm them with their acquirer,
+ * because no storefront API reports what the processor actually charges.
+ */
+const DEMO_FEE_RULES = [
+  { label: 'Pix (estimativa)', method: 'PIX', percentFee: 0.99, fixedFee: 0, priority: 0, installmentsMin: null, installmentsMax: null },
+  { label: 'Débito (estimativa)', method: 'DEBIT_CARD', percentFee: 1.99, fixedFee: 0, priority: 0, installmentsMin: null, installmentsMax: null },
+  { label: 'Crédito à vista (estimativa)', method: 'CREDIT_CARD', percentFee: 3.99, fixedFee: 0.39, priority: 10, installmentsMin: 1, installmentsMax: 1 },
+  { label: 'Crédito 2x a 6x (estimativa)', method: 'CREDIT_CARD', percentFee: 4.59, fixedFee: 0.39, priority: 10, installmentsMin: 2, installmentsMax: 6 },
+  { label: 'Crédito 7x a 12x (estimativa)', method: 'CREDIT_CARD', percentFee: 5.29, fixedFee: 0.39, priority: 10, installmentsMin: 7, installmentsMax: 12 },
+  { label: 'Boleto (estimativa)', method: 'BOLETO', percentFee: 0, fixedFee: 3.49, priority: 0, installmentsMin: null, installmentsMax: null },
+] as const;
 
 const PAYMENT_GATEWAYS: Record<string, WeightedEntries<string>> = {
   pix: [
@@ -984,26 +1042,8 @@ function buildOrders(
 
       if (items.length === 0) continue;
 
-      // --- money -----------------------------------------------------------
-      const discountCents = chance(0.18)
-        ? Math.round(subtotalCents * (0.05 + rand() * 0.1))
-        : 0;
-      const netCents = subtotalCents - discountCents;
-      const shippingCents =
-        netCents >= 19900
-          ? 0
-          : weightedPick([
-              [0, 1],
-              [1290, 2],
-              [1690, 3],
-              [1990, 4],
-              [2290, 3],
-              [2490, 2],
-              [2990, 1],
-            ] as const);
-      const totalCents = netCents + shippingCents;
-
-      // --- lifecycle -------------------------------------------------------
+      // --- lifecycle and payment -------------------------------------------
+      // Chosen before the money because the Pix discount depends on it.
       const ageDays = (NOW.getTime() - placedAt.getTime()) / DAY_MS;
       let outcome = outcomePlan[sequence] ?? 'PAID_CLOSED';
 
@@ -1024,6 +1064,58 @@ function buildOrders(
               ['boleto', 14],
             ] as const);
       const gateway = weightedPick(PAYMENT_GATEWAYS[paymentMethod]);
+
+      const paymentMethodKind =
+        paymentMethod === 'pix'
+          ? 'PIX'
+          : paymentMethod === 'credit_card'
+            ? 'CREDIT_CARD'
+            : 'BOLETO';
+      const cardBrand = paymentMethod === 'credit_card' ? weightedPick(CARD_BRANDS) : null;
+      const installments =
+        paymentMethod === 'credit_card'
+          ? weightedPick([
+              [1, 40],
+              [2, 12],
+              [3, 16],
+              [4, 8],
+              [6, 12],
+              [10, 5],
+              [12, 7],
+            ] as const)
+          : null;
+
+      // --- money -----------------------------------------------------------
+      // Two discounts with different meanings: the coupon is what an influencer
+      // gave away (and gets paid a commission on), the gateway discount is what
+      // the store gave to steer the customer to Pix. The profit engine treats
+      // them differently, so they are stored separately.
+      const couponCode = chance(COUPON_ORDER_RATE)
+        ? pick(DEMO_PARTNERS).couponCode
+        : null;
+      const couponDiscountCents = couponCode
+        ? Math.round((subtotalCents * COUPON_DISCOUNT_PERCENT) / 100)
+        : 0;
+      const gatewayDiscountCents =
+        paymentMethod === 'pix'
+          ? Math.round(((subtotalCents - couponDiscountCents) * PIX_DISCOUNT_PERCENT) / 100)
+          : 0;
+      const discountCents = couponDiscountCents + gatewayDiscountCents;
+
+      const netCents = subtotalCents - discountCents;
+      const shippingCents =
+        netCents >= 19900
+          ? 0
+          : weightedPick([
+              [0, 1],
+              [1290, 2],
+              [1690, 3],
+              [1990, 4],
+              [2290, 3],
+              [2490, 2],
+              [2990, 1],
+            ] as const);
+      const totalCents = netCents + shippingCents;
 
       const paidAt =
         outcome === 'PENDING' || outcome === 'CANCELLED'
@@ -1105,12 +1197,17 @@ function buildOrders(
         fulfillmentStatus,
         subtotal: decimal(subtotalCents),
         discount: decimal(discountCents),
+        discountCoupon: decimal(couponDiscountCents),
+        discountGateway: decimal(gatewayDiscountCents),
         shipping: decimal(shippingCents),
         tax: '0.00',
         total: decimal(totalCents),
         currency: 'BRL',
         gateway,
         paymentMethod,
+        paymentMethodKind,
+        cardBrand,
+        installments,
         shippingMethod:
           shippingCents === 0 && netCents < 19900
             ? 'Retirada na loja'
@@ -1139,6 +1236,10 @@ function buildOrders(
         totalCents,
         countsAsRevenue: isRevenueOrder({ status, paymentStatus }),
         isRepeatPurchase,
+        couponCode,
+        couponDiscountCents,
+        subtotalCents,
+        discountCents,
       });
 
       orderNumber += 1;
@@ -1318,14 +1419,166 @@ async function seedDemoStore(): Promise<{ id: string }> {
 }
 
 async function wipeDemoData(storeId: string): Promise<void> {
-  // Orders cascade into their items, products into their variants.
+  // Commissions reference both orders and coupons, so they go first.
+  await prisma.commissionEntry.deleteMany({ where: { storeId } });
+  // Orders cascade into their items and their coupon links.
   await prisma.order.deleteMany({ where: { storeId } });
   await prisma.customer.deleteMany({ where: { storeId } });
   await prisma.product.deleteMany({ where: { storeId } });
+  await prisma.coupon.deleteMany({ where: { storeId } });
+  await prisma.partner.deleteMany({ where: { storeId } });
+  await prisma.paymentFeeRule.deleteMany({ where: { storeId } });
   await prisma.syncRun.deleteMany({ where: { storeId } });
   await prisma.webhookEvent.deleteMany({ where: { storeId } });
   // The demo store is not really connected to anything.
   await prisma.storeConnection.deleteMany({ where: { storeId } });
+}
+
+/**
+ * Partners, their coupons, the acquirer fee rules, and the commission ledger.
+ *
+ * The ledger is written here rather than left to CommissionEngineService so the
+ * demo is complete the moment the seed finishes — but it uses the SAME
+ * computeCommission() the engine uses, so the numbers cannot drift from what a
+ * real recalculation would produce.
+ */
+async function persistPartnersAndCommissions(
+  storeId: string,
+  timezoneOffsetHours: number,
+  orders: readonly BuiltOrder[],
+): Promise<{ partners: number; coupons: number; commissions: number; owed: number }> {
+  await prisma.paymentFeeRule.createMany({
+    data: DEMO_FEE_RULES.map((rule) => ({
+      storeId,
+      label: rule.label,
+      gateway: null,
+      method: rule.method,
+      cardBrand: null,
+      installmentsMin: rule.installmentsMin,
+      installmentsMax: rule.installmentsMax,
+      percentFee: rule.percentFee.toFixed(3),
+      fixedFee: rule.fixedFee.toFixed(2),
+      priority: rule.priority,
+      isActive: true,
+      notes: 'Estimativa de mercado. Confirme a taxa real com o seu adquirente.',
+    })),
+  });
+
+  const couponIdByCode = new Map<string, string>();
+  const partnerIdByCode = new Map<string, string>();
+
+  for (const partner of DEMO_PARTNERS) {
+    const created = await prisma.partner.create({
+      data: {
+        storeId,
+        name: partner.name,
+        handle: partner.handle,
+        email: partner.email,
+        phone: partner.phone,
+        isActive: true,
+        defaultCommissionPercent: COUPON_COMMISSION_PERCENT.toFixed(2),
+        coupons: {
+          create: {
+            storeId,
+            externalId: `demo-coupon-${partner.key}`,
+            code: partner.couponCode,
+            type: 'PERCENTAGE',
+            value: COUPON_DISCOUNT_PERCENT.toFixed(2),
+            isValid: true,
+            commissionBasis: 'ORDER_NET_REVENUE',
+            commissionPercent: COUPON_COMMISSION_PERCENT.toFixed(2),
+          },
+        },
+      },
+      include: { coupons: true },
+    });
+
+    partnerIdByCode.set(partner.couponCode, created.id);
+    couponIdByCode.set(partner.couponCode, created.coupons[0].id);
+  }
+
+  // Link each order that used a code, then bill the commission it generated.
+  const used = orders.filter((order) => order.couponCode !== null);
+  const stored = await prisma.order.findMany({
+    where: { storeId, externalId: { in: used.map((order) => order.externalId) } },
+    select: { id: true, externalId: true },
+  });
+  const orderIdByExternalId = new Map(stored.map((row) => [row.externalId, row.id]));
+
+  const couponLinks: Prisma.OrderCouponCreateManyInput[] = [];
+  const entries: Prisma.CommissionEntryCreateManyInput[] = [];
+  let owedCents = 0;
+
+  for (const order of used) {
+    const orderId = orderIdByExternalId.get(order.externalId);
+    const code = order.couponCode;
+    if (!orderId || !code) continue;
+
+    const couponId = couponIdByCode.get(code);
+    const partnerId = partnerIdByCode.get(code);
+    if (!couponId || !partnerId) continue;
+
+    couponLinks.push({
+      orderId,
+      couponId,
+      code,
+      discountAmount: decimal(order.couponDiscountCents),
+    });
+
+    // A cancelled or unpaid order still shows its coupon, but owes nothing.
+    if (!order.countsAsRevenue) continue;
+
+    const { basisAmount, amount } = computeCommission({
+      basis: 'ORDER_NET_REVENUE',
+      ratePercent: COUPON_COMMISSION_PERCENT,
+      subtotal: order.subtotalCents / 100,
+      discount: order.discountCents / 100,
+      couponDiscount: order.couponDiscountCents / 100,
+    });
+
+    // Anything older than the previous closed month has already been settled.
+    const monthsAgo = monthsBetween(order.placedAt, NOW);
+    const status = monthsAgo >= 2 ? 'PAID' : monthsAgo === 1 ? 'APPROVED' : 'PENDING';
+    if (status !== 'PAID') owedCents += Math.round(amount * 100);
+
+    entries.push({
+      storeId,
+      orderId,
+      couponId,
+      partnerId,
+      basis: 'ORDER_NET_REVENUE',
+      basisAmount: basisAmount.toFixed(2),
+      ratePercent: COUPON_COMMISSION_PERCENT.toFixed(2),
+      amount: amount.toFixed(2),
+      status,
+      period: periodKey(order.placedAt, timezoneOffsetHours),
+      paidAt: status === 'PAID' ? endOfMonth(order.placedAt) : null,
+    });
+  }
+
+  await createInChunks(couponLinks, (chunk) => prisma.orderCoupon.createMany({ data: chunk }));
+  await createInChunks(entries, (chunk) => prisma.commissionEntry.createMany({ data: chunk }));
+
+  return {
+    partners: DEMO_PARTNERS.length,
+    coupons: couponIdByCode.size,
+    commissions: entries.length,
+    owed: owedCents / 100,
+  };
+}
+
+/** "YYYY-MM" of a date in the store's timezone — the commission payout bucket. */
+function periodKey(date: Date, offsetHours: number): string {
+  const shifted = new Date(date.getTime() + offsetHours * HOUR_MS);
+  return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function monthsBetween(from: Date, to: Date): number {
+  return (to.getFullYear() - from.getFullYear()) * 12 + (to.getMonth() - from.getMonth());
+}
+
+function endOfMonth(date: Date): Date {
+  return new Date(date.getFullYear(), date.getMonth() + 1, 5, 12, 0, 0);
 }
 
 interface CatalogIds {
@@ -1491,6 +1744,7 @@ function report(
   customers: readonly BuiltCustomer[],
   orders: readonly BuiltOrder[],
   itemCount: number,
+  affiliate: { partners: number; coupons: number; commissions: number; owed: number },
 ): void {
   const variants = products.flatMap((product) => product.variants);
   const revenueOrders = orders.filter((order) => order.countsAsRevenue);
@@ -1542,6 +1796,19 @@ function report(
   line('Últimos 30 dias', brl.format(last30 / 100));
   line('30 dias anteriores', brl.format(previous30 / 100));
   line('Crescimento', `${growth >= 0 ? '+' : ''}${growth.toFixed(1)}%`);
+  const couponOrders = orders.filter((order) => order.couponCode !== null);
+  const couponDiscountCents = couponOrders.reduce((acc, o) => acc + o.couponDiscountCents, 0);
+  console.log('  ' + '-'.repeat(58));
+  line('Parceiros / cupons', `${affiliate.partners} parceiros, ${affiliate.coupons} cupons`);
+  line(
+    'Pedidos com cupom',
+    `${couponOrders.length} (${percent(couponOrders.length, orders.length)})`,
+  );
+  line('Desconto dado em cupons', brl.format(couponDiscountCents / 100));
+  line('Comissões lançadas', `${affiliate.commissions}`);
+  line('Comissão a pagar', brl.format(affiliate.owed));
+  line('Regras de taxa', `${DEMO_FEE_RULES.length} (estimativas, confirmar com o adquirente)`);
+  console.log('  ' + '-'.repeat(58));
   line(
     'Pedidos de clientes recorrentes',
     `${repeatOrders} (${percent(repeatOrders, orders.length)})`,
@@ -1580,8 +1847,9 @@ async function main(): Promise<void> {
     productIdByExternalId,
     variantIdByExternalId,
   );
+  const affiliate = await persistPartnersAndCommissions(store.id, -3, orders);
 
-  report(products, customers, orders, itemCount);
+  report(products, customers, orders, itemCount, affiliate);
   console.log(`  Concluído em ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
   console.log('');
 }

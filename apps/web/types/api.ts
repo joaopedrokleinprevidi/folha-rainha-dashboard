@@ -73,6 +73,9 @@ export interface StoreSummary {
   domain: string | null;
   currency: string;
   lowStockThreshold: number;
+  monthlyRevenueGoal: number | null;
+  shippingIsPassThrough: boolean;
+  deadStockDays: number;
   isDemo: boolean;
   lastSyncedAt: string | null;
   connectionStatus: ConnectionStatus | null;
@@ -81,6 +84,26 @@ export interface StoreSummary {
     orders: number;
     customers: number;
   };
+}
+
+export interface UpdateStoreInput {
+  lowStockThreshold?: number;
+  monthlyRevenueGoal?: number | null;
+  shippingIsPassThrough?: boolean;
+  deadStockDays?: number;
+}
+
+/** Progress against the month's revenue target, for the dashboard header. */
+export interface GoalProgress {
+  goal: number | null;
+  achieved: number;
+  percent: number | null;
+  /** Straight-line pace: where the month should be by today. */
+  expectedByNow: number | null;
+  daysElapsed: number;
+  daysInMonth: number;
+  projected: number | null;
+  onTrack: boolean | null;
 }
 
 // --- Products --------------------------------------------------------------
@@ -346,6 +369,342 @@ export interface IntegrationStatus {
   lastSyncedAt: string | null;
   lastError: string | null;
   lastSyncRun: SyncRunSummary | null;
+}
+
+// --- Pricing & profitability -----------------------------------------------
+
+export type PaymentMethodKind =
+  | 'PIX'
+  | 'CREDIT_CARD'
+  | 'DEBIT_CARD'
+  | 'BOLETO'
+  | 'WALLET'
+  | 'BANK_TRANSFER'
+  | 'CASH'
+  | 'OTHER';
+
+export type CouponType = 'PERCENTAGE' | 'ABSOLUTE' | 'SHIPPING' | 'UNKNOWN';
+export type CommissionBasis = 'COUPON_DISCOUNT' | 'ITEMS_SUBTOTAL' | 'ORDER_NET_REVENUE';
+export type CommissionStatus = 'PENDING' | 'APPROVED' | 'PAID' | 'CANCELLED';
+/** How much of what was sold has a known cost. */
+export type CostCoverage = 'COMPLETE' | 'PARTIAL' | 'MISSING';
+
+export interface ProfitBreakdown {
+  grossRevenue: number;
+  discounts: number;
+  netRevenue: number;
+  cogs: number;
+  paymentFee: number;
+  commissions: number;
+  netProfit: number;
+  marginPercent: number | null;
+  grossMarginPercent: number | null;
+  costCoverage: CostCoverage;
+}
+
+export interface PricingOverview {
+  range: { start: string; end: string };
+  previousRange: { start: string; end: string };
+  current: ProfitBreakdown;
+  previous: ProfitBreakdown;
+  changes: {
+    netRevenue: number | null;
+    netProfit: number | null;
+    marginPercent: number | null;
+  };
+  /** Orders whose items are missing a cost, so profit is understated. */
+  ordersMissingCost: number;
+  ordersConsidered: number;
+  /** Variants with no costPrice at all — the work list for /pricing/costs. */
+  variantsMissingCost: number;
+  /** Per-method split, so the owner sees what each payment channel really costs. */
+  byPaymentMethod: Array<{
+    method: PaymentMethodKind;
+    orders: number;
+    netRevenue: number;
+    paymentFee: number;
+    effectiveFeePercent: number | null;
+    hasRule: boolean;
+  }>;
+  definitions: Record<string, string>;
+}
+
+export interface ProductProfitRow {
+  productId: string | null;
+  variantId: string | null;
+  name: string;
+  variantName: string | null;
+  sku: string | null;
+  imageUrl: string | null;
+  unitsSold: number;
+  grossRevenue: number;
+  netRevenue: number;
+  cogs: number;
+  grossProfit: number;
+  marginPercent: number | null;
+  costCoverage: CostCoverage;
+}
+
+/** One editable row on the bulk cost screen. */
+export interface CostRow {
+  variantId: string;
+  productId: string;
+  productName: string;
+  variantName: string | null;
+  sku: string | null;
+  imageUrl: string | null;
+  price: number;
+  costPrice: number | null;
+  marginPercent: number | null;
+  unitsSold90d: number;
+}
+
+export interface CostsResponse extends Paginated<CostRow> {
+  summary: { total: number; withCost: number; withoutCost: number };
+}
+
+export interface PaymentFeeRuleDto {
+  id: string;
+  label: string;
+  gateway: string | null;
+  method: PaymentMethodKind;
+  cardBrand: string | null;
+  installmentsMin: number | null;
+  installmentsMax: number | null;
+  percentFee: number;
+  fixedFee: number;
+  priority: number;
+  isActive: boolean;
+  notes: string | null;
+  /** Orders in the last 90 days this rule was the one that matched. */
+  matchedOrders90d: number;
+}
+
+export interface PaymentFeeRuleInput {
+  label: string;
+  gateway?: string | null;
+  method: PaymentMethodKind;
+  cardBrand?: string | null;
+  installmentsMin?: number | null;
+  installmentsMax?: number | null;
+  percentFee: number;
+  fixedFee: number;
+  priority?: number;
+  isActive?: boolean;
+  notes?: string | null;
+}
+
+// --- Partners, coupons and commissions -------------------------------------
+
+export interface CouponDto {
+  id: string;
+  externalId: string | null;
+  code: string;
+  type: CouponType;
+  value: number;
+  isValid: boolean;
+  maxUses: number | null;
+  platformUsedCount: number | null;
+  startsAt: string | null;
+  endsAt: string | null;
+  minPrice: number | null;
+  partnerId: string | null;
+  partnerName: string | null;
+  commissionBasis: CommissionBasis;
+  commissionPercent: number | null;
+  /** Redemptions we can actually see in synced orders. */
+  ordersCount: number;
+  revenueGenerated: number;
+  discountGiven: number;
+  commissionAccrued: number;
+}
+
+export interface CouponInput {
+  partnerId?: string | null;
+  commissionBasis?: CommissionBasis;
+  commissionPercent?: number | null;
+}
+
+export interface PartnerListItem {
+  id: string;
+  name: string;
+  handle: string | null;
+  email: string | null;
+  phone: string | null;
+  isActive: boolean;
+  couponCodes: string[];
+  ordersCount: number;
+  revenueGenerated: number;
+  commissionPending: number;
+  commissionPaid: number;
+}
+
+export interface PartnerDetail extends PartnerListItem {
+  document: string | null;
+  notes: string | null;
+  defaultCommissionPercent: number | null;
+  createdAt: string;
+  coupons: CouponDto[];
+  /** Commission totals bucketed by "YYYY-MM", newest first. */
+  periods: Array<{
+    period: string;
+    orders: number;
+    revenueGenerated: number;
+    commissionTotal: number;
+    pending: number;
+    approved: number;
+    paid: number;
+  }>;
+}
+
+export interface PartnerInput {
+  name: string;
+  handle?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  document?: string | null;
+  notes?: string | null;
+  isActive?: boolean;
+  defaultCommissionPercent?: number | null;
+}
+
+export interface CommissionEntryDto {
+  id: string;
+  orderId: string;
+  orderNumber: number;
+  orderPlacedAt: string;
+  orderTotal: number;
+  customerName: string | null;
+  couponId: string;
+  couponCode: string;
+  partnerId: string;
+  partnerName: string;
+  basis: CommissionBasis;
+  basisAmount: number;
+  ratePercent: number;
+  amount: number;
+  status: CommissionStatus;
+  period: string;
+  paidAt: string | null;
+  note: string | null;
+}
+
+export interface CommissionsResponse extends Paginated<CommissionEntryDto> {
+  summary: {
+    total: number;
+    pending: number;
+    approved: number;
+    paid: number;
+    cancelled: number;
+  };
+}
+
+/** What is owed to each partner in a period — the payout sheet. */
+export interface PayoutRow {
+  partnerId: string;
+  partnerName: string;
+  handle: string | null;
+  period: string;
+  orders: number;
+  revenueGenerated: number;
+  commissionTotal: number;
+  pending: number;
+  approved: number;
+  paid: number;
+}
+
+// --- Operational lists -----------------------------------------------------
+
+export interface RestockRow {
+  variantId: string;
+  productId: string;
+  productName: string;
+  variantName: string | null;
+  sku: string | null;
+  imageUrl: string | null;
+  stock: number;
+  /** Units sold per day over the lookback window. */
+  dailyVelocity: number;
+  /** stock / dailyVelocity. Null when nothing sold in the window. */
+  daysOfStock: number | null;
+  unitsSold: number;
+  /** Units to buy to reach the configured cover, rounded up. */
+  suggestedQuantity: number;
+  price: number;
+  costPrice: number | null;
+}
+
+export interface RestockResponse {
+  items: RestockRow[];
+  lookbackDays: number;
+  coverDays: number;
+  /** Sum of suggestedQuantity x costPrice, when costs are known. */
+  estimatedCost: number | null;
+}
+
+export interface DeadStockRow {
+  variantId: string;
+  productId: string;
+  productName: string;
+  variantName: string | null;
+  sku: string | null;
+  imageUrl: string | null;
+  stock: number;
+  price: number;
+  costPrice: number | null;
+  /** Capital sitting on the shelf: stock x (cost ?? price). */
+  tiedUpValue: number;
+  lastSoldAt: string | null;
+  daysSinceLastSale: number | null;
+}
+
+export interface DeadStockResponse extends Paginated<DeadStockRow> {
+  thresholdDays: number;
+  totalTiedUpValue: number;
+}
+
+export interface LapsedCustomerRow {
+  id: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  ordersCount: number;
+  totalSpent: number;
+  averageOrderValue: number;
+  lastOrderAt: string;
+  daysSinceLastOrder: number;
+}
+
+export interface LapsedCustomersResponse extends Paginated<LapsedCustomerRow> {
+  thresholdDays: number;
+  minOrders: number;
+}
+
+/** Grouped by product so the operator picks each SKU once for the whole batch. */
+export interface PickingListLine {
+  productId: string | null;
+  variantId: string | null;
+  name: string;
+  variantName: string | null;
+  sku: string | null;
+  imageUrl: string | null;
+  quantity: number;
+  orderNumbers: number[];
+}
+
+export interface PickingListResponse {
+  range: { start: string; end: string };
+  orders: Array<{
+    id: string;
+    number: number;
+    customerName: string | null;
+    itemCount: number;
+    shippingMethod: string | null;
+    shippingCity: string | null;
+    shippingState: string | null;
+  }>;
+  lines: PickingListLine[];
+  totalUnits: number;
 }
 
 export interface ApiError {

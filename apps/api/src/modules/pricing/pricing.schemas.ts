@@ -1,0 +1,241 @@
+import { z } from 'zod';
+import { MAX_PAGE_SIZE } from '../../domain/ecommerce/types/pagination';
+import type { PaymentMethodKind } from '../../domain/pricing/profit';
+import { DATE_RANGE_PRESETS, DEFAULT_DATE_RANGE_PRESET } from '../analytics/date-range';
+
+/**
+ * Query and body validation for the pricing routes.
+ *
+ * Everything arrives as a string off the wire, so blanks are normalised to
+ * `undefined` first — `?range=` from a cleared select must behave like a
+ * missing parameter instead of failing with a 422.
+ */
+
+const emptyToUndefined = (value: unknown): unknown =>
+  typeof value === 'string' && value.trim() === '' ? undefined : value;
+
+/** Decimal(12, 2) in the schema, so this is the largest storable amount. */
+const MAX_MONEY = 9_999_999_999.99;
+
+/** Percentages are Decimal(6, 3); no acquirer charges more than 100%. */
+const MAX_PERCENT = 100;
+
+/** A card sale is never split into more instalments than this in Brazil. */
+const MAX_INSTALLMENTS = 36;
+
+export const PAYMENT_METHODS = [
+  'PIX',
+  'CREDIT_CARD',
+  'DEBIT_CARD',
+  'BOLETO',
+  'WALLET',
+  'BANK_TRANSFER',
+  'CASH',
+  'OTHER',
+] as const satisfies readonly PaymentMethodKind[];
+
+export const PRODUCT_PROFIT_SORTS = [
+  'profit_desc',
+  'margin_desc',
+  'margin_asc',
+  'revenue_desc',
+  'units_desc',
+] as const;
+export type ProductProfitSort = (typeof PRODUCT_PROFIT_SORTS)[number];
+
+export const PRODUCT_PROFIT_GROUPINGS = ['product', 'variant'] as const;
+export type ProductProfitGrouping = (typeof PRODUCT_PROFIT_GROUPINGS)[number];
+
+/** At most this many cost edits in one PATCH — a screenful, not a migration. */
+export const MAX_COST_UPDATES = 200;
+
+// --- Reusable pieces -------------------------------------------------------
+
+const optionalText = z.preprocess(
+  emptyToUndefined,
+  z.string().trim().min(1).optional(),
+);
+
+const optionalDate = z.preprocess(
+  emptyToUndefined,
+  z
+    .string()
+    .trim()
+    .refine(
+      (value) => !Number.isNaN(new Date(value).getTime()),
+      'Data inválida. Use o formato AAAA-MM-DD.',
+    )
+    .optional(),
+);
+
+const optionalBoolean = z.preprocess((value) => {
+  if (typeof value !== 'string') return value;
+  const normalized = value.trim().toLowerCase();
+  if (normalized === '') return undefined;
+  if (normalized === 'true' || normalized === '1') return true;
+  if (normalized === 'false' || normalized === '0') return false;
+  return value;
+}, z.boolean().optional());
+
+const pageShape = {
+  page: z.preprocess(emptyToUndefined, z.coerce.number().int().min(1).optional()),
+  perPage: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).optional(),
+  ),
+};
+
+const rangeShape = {
+  range: z.preprocess(
+    emptyToUndefined,
+    z.enum(DATE_RANGE_PRESETS).default(DEFAULT_DATE_RANGE_PRESET),
+  ),
+  from: optionalDate,
+  to: optionalDate,
+  storeId: optionalText,
+};
+
+/** A custom window is meaningless without both ends of it. */
+const requireCustomBounds = (
+  value: { range: string; from?: string; to?: string },
+  ctx: z.RefinementCtx,
+): void => {
+  if (value.range !== 'custom') return;
+
+  if (!value.from) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['from'],
+      message: 'Informe a data inicial do período personalizado.',
+    });
+  }
+  if (!value.to) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['to'],
+      message: 'Informe a data final do período personalizado.',
+    });
+  }
+};
+
+/** `null` clears the field (it becomes a catch-all); absent leaves it alone. */
+const nullableText = (max: number) =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(max)
+    .nullish()
+    .transform((value) => value ?? null);
+
+const nullableInstallments = z
+  .number()
+  .int('Informe um número inteiro de parcelas.')
+  .min(1, 'O número de parcelas começa em 1.')
+  .max(MAX_INSTALLMENTS)
+  .nullish()
+  .transform((value) => value ?? null);
+
+// --- Queries ---------------------------------------------------------------
+
+export const storeScopeQuery = z.object({ storeId: optionalText });
+export type StoreScopeQuery = z.infer<typeof storeScopeQuery>;
+
+export const pricingOverviewQuery = z
+  .object({ ...rangeShape })
+  .superRefine(requireCustomBounds);
+export type PricingOverviewQuery = z.infer<typeof pricingOverviewQuery>;
+
+export const productProfitQuery = z
+  .object({
+    ...rangeShape,
+    ...pageShape,
+    sort: z.preprocess(
+      emptyToUndefined,
+      z.enum(PRODUCT_PROFIT_SORTS).default('profit_desc'),
+    ),
+    groupBy: z.preprocess(
+      emptyToUndefined,
+      z.enum(PRODUCT_PROFIT_GROUPINGS).default('product'),
+    ),
+  })
+  .superRefine(requireCustomBounds);
+export type ProductProfitQuery = z.infer<typeof productProfitQuery>;
+
+export const listCostsQuery = z.object({
+  ...pageShape,
+  search: z.preprocess(emptyToUndefined, z.string().trim().min(1).max(200).optional()),
+  /** True narrows the list to the variants that still have no cost. */
+  missing: optionalBoolean,
+  storeId: optionalText,
+});
+export type ListCostsQuery = z.infer<typeof listCostsQuery>;
+
+// --- Bodies ----------------------------------------------------------------
+
+export const updateCostsBody = z.object({
+  items: z
+    .array(
+      z.object({
+        variantId: z.string().trim().min(1).max(64),
+        costPrice: z
+          .number({ invalid_type_error: 'Informe um custo válido.' })
+          .min(0, 'O custo não pode ser negativo.')
+          .max(MAX_MONEY)
+          .nullable(),
+      }),
+    )
+    .min(1, 'Informe ao menos uma variação.')
+    .max(MAX_COST_UPDATES, `Envie no máximo ${MAX_COST_UPDATES} variações por vez.`),
+});
+export type UpdateCostsBody = z.infer<typeof updateCostsBody>;
+
+const feeRuleShape = {
+  label: z.string().trim().min(1, 'Dê um nome à regra.').max(120),
+  gateway: nullableText(80),
+  method: z.enum(PAYMENT_METHODS, {
+    errorMap: () => ({ message: 'Meio de pagamento inválido.' }),
+  }),
+  cardBrand: nullableText(60),
+  installmentsMin: nullableInstallments,
+  installmentsMax: nullableInstallments,
+  percentFee: z
+    .number({ invalid_type_error: 'Informe a taxa percentual.' })
+    .min(0, 'A taxa não pode ser negativa.')
+    .max(MAX_PERCENT, 'A taxa percentual não pode passar de 100%.'),
+  fixedFee: z
+    .number({ invalid_type_error: 'Informe a taxa fixa.' })
+    .min(0, 'A taxa não pode ser negativa.')
+    .max(MAX_MONEY),
+  priority: z.number().int().min(-1_000).max(1_000).default(0),
+  isActive: z.boolean().default(true),
+  notes: nullableText(1_000),
+};
+
+/** An inverted range would silently match nothing, so it is rejected. */
+const requireOrderedInstallments = (
+  value: { installmentsMin?: number | null; installmentsMax?: number | null },
+  ctx: z.RefinementCtx,
+): void => {
+  const { installmentsMin: min, installmentsMax: max } = value;
+  if (min === null || min === undefined) return;
+  if (max === null || max === undefined) return;
+  if (min <= max) return;
+
+  ctx.addIssue({
+    code: z.ZodIssueCode.custom,
+    path: ['installmentsMax'],
+    message: 'O número final de parcelas deve ser maior ou igual ao inicial.',
+  });
+};
+
+export const createFeeRuleBody = z
+  .object(feeRuleShape)
+  .superRefine(requireOrderedInstallments);
+export type CreateFeeRuleBody = z.infer<typeof createFeeRuleBody>;
+
+export const updateFeeRuleBody = z
+  .object(feeRuleShape)
+  .partial()
+  .superRefine(requireOrderedInstallments);
+export type UpdateFeeRuleBody = z.infer<typeof updateFeeRuleBody>;

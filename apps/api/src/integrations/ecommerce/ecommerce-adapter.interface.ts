@@ -1,4 +1,5 @@
 import {
+  CanonicalCoupon,
   CanonicalCustomer,
   CanonicalOrder,
   CanonicalProduct,
@@ -36,6 +37,15 @@ export interface EcommerceAdapter {
   listCustomers(params: ListParams): Promise<Page<CanonicalCustomer>>;
   getCustomer(externalId: string): Promise<CanonicalCustomer | null>;
 
+  /**
+   * Requires `capabilities.coupons`.
+   *
+   * Optional because discount codes, while common, are not modelled the same
+   * way everywhere — and a platform that has none should not be forced to stub
+   * a method that throws.
+   */
+  listCoupons?(params: ListParams): Promise<Page<CanonicalCoupon>>;
+
   // --- Optional writes. Guard with `capabilities` before calling. ----------
 
   /** Requires `capabilities.writeProducts`. */
@@ -67,6 +77,8 @@ export interface AdapterCapabilities {
   /** Supports filtering lists by "updated since", enabling incremental sync. */
   incrementalSync: boolean;
   customers: boolean;
+  /** Exposes discount codes, so partner commissions can be attributed. */
+  coupons: boolean;
 }
 
 export interface ListParams extends PageRequest {

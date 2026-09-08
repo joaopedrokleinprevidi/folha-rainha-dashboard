@@ -134,6 +134,41 @@ export interface NuvemshopProduct {
   updated_at?: string | null;
 }
 
+// --- Discounts -------------------------------------------------------------
+
+/** Documented `type` values of GET /coupons. */
+export type NuvemshopCouponType = 'percentage' | 'absolute' | 'shipping';
+
+/**
+ * A discount code, as returned by GET /coupons and GET /coupons/{id}.
+ *
+ * `used` is the redemption count the platform keeps, and `max_uses` is null
+ * when the coupon is unlimited. Both are counters, not money.
+ */
+export interface NuvemshopCoupon {
+  id: NuvemshopId;
+  code?: string | null;
+  type?: NuvemshopCouponType | string | null;
+  /** A percentage when `type` is "percentage", otherwise an amount. */
+  value?: NuvemshopMoney;
+  valid?: boolean | null;
+  /** How many times the code has been redeemed. */
+  used?: number | string | null;
+  /** Null means unlimited redemptions. */
+  max_uses?: number | string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  /** Minimum order value for the code to apply. */
+  min_price?: NuvemshopMoney;
+  /** Category ids the coupon is restricted to; occasionally the objects. */
+  categories?: Array<NuvemshopId | NuvemshopCategory> | null;
+  includes_shipping?: boolean | null;
+  first_consumer_purchase?: boolean | null;
+  combines_with_other_discounts?: boolean | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
 // --- Commerce --------------------------------------------------------------
 
 export type NuvemshopOrderStatus = 'open' | 'closed' | 'cancelled';
@@ -170,10 +205,43 @@ export interface NuvemshopAddress {
 }
 
 export interface NuvemshopPaymentDetails {
+  /** "pix", "credit_card", "boleto"… The gateway's own vocabulary. */
   method?: string | null;
+  /** "visa", "master"… Only meaningful for card methods. */
   credit_card_company?: string | null;
   installments?: number | string | null;
 }
+
+/**
+ * The automatic promotions applied to an order (a "leve 3 pague 2", a
+ * storewide sale). Separate from a coupon: nobody typed a code for it, so it
+ * never earns a partner a commission.
+ *
+ * The index signature is deliberate — the shape of `promotions_applied` varies
+ * by promotion engine version and we only ever read the total off this object.
+ */
+export interface NuvemshopPromotionalDiscount {
+  total_discount_amount?: NuvemshopMoney;
+  promotions_applied?: unknown[] | null;
+  [key: string]: unknown;
+}
+
+/**
+ * One element of an order's `coupon` list.
+ *
+ * Two forms are seen in the wild: the coupon resource itself, and the bare
+ * code as a string. `NuvemshopOrderCouponEntry` is what the mapper narrows.
+ *
+ * The object form carries no per-order amount in the documented payload — the
+ * order's `discount_coupon` is the only figure — so the index signature is
+ * there to let the mapper read one opportunistically without pretending the
+ * platform promises it.
+ */
+export interface NuvemshopOrderCoupon extends Partial<NuvemshopCoupon> {
+  [key: string]: unknown;
+}
+
+export type NuvemshopOrderCouponEntry = NuvemshopOrderCoupon | string;
 
 export interface NuvemshopLineItem {
   id?: NuvemshopId;
@@ -203,7 +271,16 @@ export interface NuvemshopOrder {
   shipping_status?: NuvemshopShippingStatus | string | null;
   total?: NuvemshopMoney;
   subtotal?: NuvemshopMoney;
+  /** Every discount together: coupon + gateway + automatic promotions. */
   discount?: NuvemshopMoney;
+  /** The slice of `discount` a coupon code took off. */
+  discount_coupon?: NuvemshopMoney;
+  /** The slice of `discount` the payment method granted ("5% no Pix"). */
+  discount_gateway?: NuvemshopMoney;
+  /** Automatic promotions; never a coupon, so never a commission base. */
+  promotional_discount?: NuvemshopPromotionalDiscount | null;
+  /** The coupons applied to this order — objects or bare code strings. */
+  coupon?: NuvemshopOrderCouponEntry[] | null;
   shipping?: NuvemshopMoney;
   shipping_cost_customer?: NuvemshopMoney;
   tax?: NuvemshopMoney;
@@ -212,7 +289,11 @@ export interface NuvemshopOrder {
   contact_email?: string | null;
   contact_phone?: string | null;
   contact_identification?: string | null;
+  /** Machine slug of the processor, e.g. "pagseguro", "mercadopago". */
   gateway?: string | null;
+  /** The processor's own transaction/gateway identifier. */
+  gateway_id?: string | null;
+  /** What the merchant sees, e.g. "PagSeguro". */
   gateway_name?: string | null;
   payment_details?: NuvemshopPaymentDetails | null;
   shipping_option?: string | null;

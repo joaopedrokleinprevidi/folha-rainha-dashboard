@@ -99,6 +99,43 @@ enum WebhookStatus {
   FAILED
 }
 
+enum CouponType {
+  PERCENTAGE
+  ABSOLUTE
+  SHIPPING
+  UNKNOWN
+}
+
+/// Normalised payment method. Platforms report free-form strings; the adapters
+/// map them onto this so fee rules are written once and survive a platform swap.
+enum PaymentMethodKind {
+  PIX
+  CREDIT_CARD
+  DEBIT_CARD
+  BOLETO
+  WALLET
+  BANK_TRANSFER
+  CASH
+  OTHER
+}
+
+/// What a partner's commission is calculated on.
+enum CommissionBasis {
+  /// The discount the coupon itself granted (discount_coupon on the order).
+  COUPON_DISCOUNT
+  /// Merchandise subtotal before any discount.
+  ITEMS_SUBTOTAL
+  /// Merchandise revenue actually collected: subtotal - discount.
+  ORDER_NET_REVENUE
+}
+
+enum CommissionStatus {
+  PENDING
+  APPROVED
+  PAID
+  CANCELLED
+}
+
 // --- Identity --------------------------------------------------------------
 
 model User {
@@ -136,6 +173,17 @@ model Store {
   /// Stock at or below this value is flagged "low" in the inventory views.
   lowStockThreshold Int @default(5)
 
+  /// Revenue target for the current month, shown as progress on the dashboard.
+  monthlyRevenueGoal Decimal? @db.Decimal(12, 2)
+
+  /// When true, shipping charged to the customer is treated as money passing
+  /// through to the carrier and is excluded from both revenue and cost in the
+  /// profit engine. Turn it off if the store profits (or loses) on freight.
+  shippingIsPassThrough Boolean @default(true)
+
+  /// A variant is "dead stock" after this many days without a single sale.
+  deadStockDays Int @default(90)
+
   /// True while the store holds generated demo data. The UI badges it so that
   /// seeded numbers are never mistaken for real sales.
   isDemo Boolean @default(false)
@@ -144,12 +192,16 @@ model Store {
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
-  connection StoreConnection?
-  products   Product[]
-  customers  Customer[]
-  orders     Order[]
-  syncRuns   SyncRun[]
-  webhooks   WebhookEvent[]
+  connection  StoreConnection?
+  products    Product[]
+  customers   Customer[]
+  orders      Order[]
+  syncRuns    SyncRun[]
+  webhooks    WebhookEvent[]
+  coupons     Coupon[]
+  partners    Partner[]
+  commissions CommissionEntry[]
+  feeRules    PaymentFeeRule[]
 
   @@unique([platform, externalId])
   @@map("stores")
@@ -341,8 +393,22 @@ model Order {
   total    Decimal @db.Decimal(12, 2)
   currency String  @default("BRL")
 
+  /// The slice of `discount` that came from a coupon. Kept separate because it
+  /// is the base a partner's commission is paid on.
+  discountCoupon Decimal @default(0) @db.Decimal(12, 2)
+
+  /// The slice of `discount` granted by the payment method itself (the classic
+  /// "5% off on Pix"). It is a discount the store chose to give, NOT the fee the
+  /// processor charges — those are two different lines in the profit engine.
+  discountGateway Decimal @default(0) @db.Decimal(12, 2)
+
   gateway         String?
   paymentMethod   String?
+
+  /// Normalised payment method, used to match a PaymentFeeRule.
+  paymentMethodKind PaymentMethodKind @default(OTHER)
+  cardBrand         String?
+  installments      Int?
   shippingMethod  String?
   shippingCity    String?
   shippingState   String?
@@ -365,7 +431,9 @@ model Order {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  items OrderItem[]
+  items       OrderItem[]
+  coupons     OrderCoupon[]
+  commissions CommissionEntry[]
 
   @@unique([storeId, externalId])
   @@index([storeId, placedAt])
@@ -408,6 +476,192 @@ model OrderItem {
   @@index([orderId])
   @@index([productId])
   @@map("order_items")
+}
+
+// --- Partners, coupons and commissions -------------------------------------
+//
+// A coupon is a universal e-commerce concept, so it is synced from whichever
+// platform the store runs on. Everything attached to it below — the partner it
+// belongs to, the commission it generates, the ledger of what is owed — exists
+// only here. No platform models any of it, so none of it belongs in an adapter.
+
+/// An influencer or affiliate the store pays a commission to.
+model Partner {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  name     String
+  /// Social handle, e.g. "@emanandoaxe".
+  handle   String?
+  email    String?
+  phone    String?
+  document String?
+  notes    String? @db.Text
+
+  isActive Boolean @default(true)
+
+  /// Applied to a new coupon unless the coupon overrides it.
+  defaultCommissionPercent Decimal? @db.Decimal(5, 2)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  coupons     Coupon[]
+  commissions CommissionEntry[]
+
+  @@index([storeId, name])
+  @@map("partners")
+}
+
+model Coupon {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  /// Null for a coupon that only exists here (not yet created on the platform).
+  externalId String?
+
+  /// What the customer types at checkout. Matching against orders is done on
+  /// this, case-insensitively, so it is stored exactly as the platform reports.
+  code String
+
+  type  CouponType @default(PERCENTAGE)
+  value Decimal    @db.Decimal(12, 2)
+
+  isValid  Boolean @default(true)
+  maxUses  Int?
+  /// Redemption count as reported by the platform. Our own count comes from
+  /// OrderCoupon, which is the one we trust for paying commission.
+  platformUsedCount Int?
+
+  startsAt DateTime?
+  endsAt   DateTime?
+  minPrice Decimal?  @db.Decimal(12, 2)
+
+  // --- Ours, not the platform's -------------------------------------------
+  partnerId String?
+  partner   Partner? @relation(fields: [partnerId], references: [id], onDelete: SetNull)
+
+  /// Defaults to the influencer-marketing norm: a percentage of what the sale
+  /// actually brought in, not of the discount the coupon gave away. Paying on
+  /// the discount would make a "10% commission" mean 1% of the sale.
+  commissionBasis CommissionBasis @default(ORDER_NET_REVENUE)
+  /// Percentage paid to the partner. Null means this coupon pays nothing.
+  commissionPercent Decimal? @db.Decimal(5, 2)
+
+  externalCreatedAt DateTime?
+  externalUpdatedAt DateTime?
+  metadata          Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  orderCoupons OrderCoupon[]
+  commissions  CommissionEntry[]
+
+  @@unique([storeId, code])
+  @@unique([storeId, externalId])
+  @@index([storeId, partnerId])
+  @@map("coupons")
+}
+
+/// Which coupons an order used, and how much each one took off.
+///
+/// `code` is denormalised so a redemption is never lost when a coupon is
+/// deleted upstream — the sale still happened and still owes a commission.
+model OrderCoupon {
+  id      String @id @default(cuid())
+  orderId String
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  couponId String?
+  coupon   Coupon? @relation(fields: [couponId], references: [id], onDelete: SetNull)
+
+  code           String
+  discountAmount Decimal @default(0) @db.Decimal(12, 2)
+
+  createdAt DateTime @default(now())
+
+  @@unique([orderId, code])
+  @@index([couponId])
+  @@map("order_coupons")
+}
+
+/// One row per (order, coupon): the auditable trail of what is owed and why.
+///
+/// Recomputed by the commission engine whenever an order or a coupon changes,
+/// except once it is PAID — a settled payout is history and must not move.
+model CommissionEntry {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  orderId String
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  couponId String
+  coupon   Coupon @relation(fields: [couponId], references: [id], onDelete: Cascade)
+
+  partnerId String
+  partner   Partner @relation(fields: [partnerId], references: [id], onDelete: Cascade)
+
+  basis       CommissionBasis
+  basisAmount Decimal @db.Decimal(12, 2)
+  ratePercent Decimal @db.Decimal(5, 2)
+  amount      Decimal @db.Decimal(12, 2)
+
+  status CommissionStatus @default(PENDING)
+
+  /// Payout bucket, "YYYY-MM" of the order date in the store's timezone.
+  period String
+
+  paidAt DateTime?
+  note   String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([orderId, couponId])
+  @@index([storeId, period, partnerId])
+  @@index([storeId, status])
+  @@map("commission_entries")
+}
+
+/// What the payment processor charges, which no storefront API exposes.
+///
+/// Rules are matched most-specific-first via `priority`; the first active rule
+/// that matches an order wins. A rule with null gateway/cardBrand/installment
+/// bounds is a catch-all for its method.
+model PaymentFeeRule {
+  id      String @id @default(cuid())
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  label String
+
+  /// Null matches any gateway.
+  gateway   String?
+  method    PaymentMethodKind
+  /// Null matches any card brand.
+  cardBrand String?
+
+  installmentsMin Int?
+  installmentsMax Int?
+
+  percentFee Decimal @default(0) @db.Decimal(6, 3)
+  fixedFee   Decimal @default(0) @db.Decimal(12, 2)
+
+  /// Higher wins when several rules match.
+  priority Int     @default(0)
+  isActive Boolean @default(true)
+  notes    String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([storeId, method, isActive])
+  @@map("payment_fee_rules")
 }
 
 // --- Operations ------------------------------------------------------------

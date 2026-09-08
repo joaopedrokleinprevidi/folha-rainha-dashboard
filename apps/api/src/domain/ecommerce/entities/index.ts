@@ -14,6 +14,9 @@
 export const PLATFORMS = ['NUVEMSHOP', 'SHOPIFY', 'WOOCOMMERCE', 'MANUAL'] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
+export type { PaymentMethodKind } from '../pricing/profit';
+import type { PaymentMethodKind } from '../pricing/profit';
+
 export const PRODUCT_STATUSES = ['ACTIVE', 'DRAFT', 'ARCHIVED'] as const;
 export type ProductStatus = (typeof PRODUCT_STATUSES)[number];
 
@@ -123,6 +126,41 @@ export interface CanonicalCustomer {
 
 // --- Commerce --------------------------------------------------------------
 
+export const COUPON_TYPES = ['PERCENTAGE', 'ABSOLUTE', 'SHIPPING', 'UNKNOWN'] as const;
+export type CouponType = (typeof COUPON_TYPES)[number];
+
+/**
+ * A discount code as the platform knows it.
+ *
+ * Universal enough to live in the core: Nuvemshop calls it a coupon, Shopify a
+ * discount code, WooCommerce a coupon. Everything WE attach to it — the partner
+ * it belongs to and the commission it generates — stays out of this shape,
+ * because no platform models any of that.
+ */
+export interface CanonicalCoupon {
+  externalId: string;
+  code: string;
+  type: CouponType;
+  value: number;
+  isValid: boolean;
+  maxUses: number | null;
+  /** Redemptions as reported by the platform. */
+  usedCount: number | null;
+  startsAt: Date | null;
+  endsAt: Date | null;
+  minPrice: number | null;
+  externalCreatedAt: Date | null;
+  externalUpdatedAt: Date | null;
+  metadata?: Record<string, unknown>;
+}
+
+/** A coupon applied to one order, and how much it took off that order. */
+export interface CanonicalOrderCoupon {
+  code: string;
+  externalId: string | null;
+  discountAmount: number;
+}
+
 export interface CanonicalOrderItem {
   externalId: string | null;
   externalProductId: string | null;
@@ -148,12 +186,27 @@ export interface CanonicalOrder {
   fulfillmentStatus: FulfillmentStatus;
   subtotal: number;
   discount: number;
+  /**
+   * The slice of `discount` that came from a coupon. Split out because it is
+   * the base a partner's commission is paid on.
+   */
+  discountCoupon: number;
+  /**
+   * The slice of `discount` granted by the payment method (the "5% off on
+   * Pix"). It is a discount the store gave, never the processor's fee.
+   */
+  discountGateway: number;
   shipping: number;
   tax: number;
   total: number;
   currency: string;
   gateway: string | null;
   paymentMethod: string | null;
+  /** Normalised so fee rules survive a platform swap. */
+  paymentMethodKind: PaymentMethodKind;
+  cardBrand: string | null;
+  installments: number | null;
+  coupons: CanonicalOrderCoupon[];
   shippingMethod: string | null;
   shippingCity: string | null;
   shippingState: string | null;

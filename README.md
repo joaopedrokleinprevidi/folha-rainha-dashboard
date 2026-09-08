@@ -263,9 +263,18 @@ configurada neste ambiente.
    | Produtos | `GET /products`, `GET /products/{id}`, `PUT /products/{id}`, `PUT /products/{id}/variants/{id}` | leitura **e escrita** |
    | Pedidos | `GET /orders`, `GET /orders/{id}` | leitura |
    | Clientes | `GET /customers`, `GET /customers/{id}` | leitura |
+   | Cupons | `GET /coupons` | leitura |
    | Webhooks | `GET /webhooks`, `POST /webhooks`, `DELETE /webhooks/{id}` | leitura e escrita |
 
    Essa é a lista completa — não há outra chamada em `nuvemshop.client.ts`.
+
+   > **Cupons não é opcional.** `sync.service.ts` chama `listCoupons` sempre que o adapter declara
+   > `capabilities.coupons` (o da Nuvemshop declara), e os cupons são a base das comissões de
+   > parceiro. Sem a permissão, toda sincronização termina como `PARTIAL`, com `coupons: …` na lista
+   > de erros — e o livro de comissões nasce vazio sem que nada pareça quebrado.
+
+   No portal os rótulos podem estar em inglês: `read_products` + `write_products`, `read_orders`,
+   `read_customers`, `read_coupons`.
 
    O escopo efetivamente concedido volta no token exchange, é gravado em `StoreConnection.scope` e
    aparece no card da integração em **Configurações › Integrações** — é ali que se confere se o portal

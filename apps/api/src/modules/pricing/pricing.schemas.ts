@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { MAX_PAGE_SIZE } from '../../domain/ecommerce/types/pagination';
 import type { PaymentMethodKind } from '../../domain/pricing/profit';
 import { DATE_RANGE_PRESETS, DEFAULT_DATE_RANGE_PRESET } from '../analytics/date-range';
+import { ORDER_CHANNELS, ORDER_SOURCES } from '../sales/sales.schemas';
 
 /**
  * Query and body validation for the pricing routes.
@@ -95,9 +96,23 @@ const rangeShape = {
   storeId: optionalText,
 };
 
+/**
+ * Slicing dimensions shared by the overview and the per-product view.
+ *
+ * They live next to rangeShape so both endpoints accept exactly the same set —
+ * a filter the UI offers on one screen and the other silently ignores is worse
+ * than no filter at all.
+ */
+const filterShape = {
+  channel: z.preprocess(emptyToUndefined, z.enum(ORDER_CHANNELS).optional()),
+  source: z.preprocess(emptyToUndefined, z.enum(ORDER_SOURCES).optional()),
+  paymentMethod: z.preprocess(emptyToUndefined, z.enum(PAYMENT_METHODS).optional()),
+  category: z.preprocess(emptyToUndefined, z.string().trim().min(1).max(120).optional()),
+};
+
 /** A custom window is meaningless without both ends of it. */
 const requireCustomBounds = (
-  value: { range: string; from?: string; to?: string },
+  value: { range?: unknown; from?: unknown; to?: unknown },
   ctx: z.RefinementCtx,
 ): void => {
   if (value.range !== 'custom') return;
@@ -149,13 +164,14 @@ export const storeScopeQuery = z.object({ storeId: optionalText });
 export type StoreScopeQuery = z.infer<typeof storeScopeQuery>;
 
 export const pricingOverviewQuery = z
-  .object({ ...rangeShape })
+  .object({ ...rangeShape, ...filterShape })
   .superRefine(requireCustomBounds);
 export type PricingOverviewQuery = z.infer<typeof pricingOverviewQuery>;
 
 export const productProfitQuery = z
   .object({
     ...rangeShape,
+    ...filterShape,
     ...pageShape,
     sort: z.preprocess(
       emptyToUndefined,

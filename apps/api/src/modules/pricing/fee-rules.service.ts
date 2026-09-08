@@ -1,6 +1,8 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type {
+  OrderChannel,
+  OrderSource,
   OrderStatus as DbOrderStatus,
   PaymentFeeRule as DbPaymentFeeRule,
   PaymentStatus as DbPaymentStatus,
@@ -65,15 +67,38 @@ export const VALID_PAYMENT_STATUSES = [
   ...REVENUE_PAYMENT_STATUSES,
 ] as DbPaymentStatus[];
 
+/**
+ * The dimensions the pricing screens slice by. All optional; an absent one
+ * means "every value", never an empty result.
+ */
+export interface RevenueOrderFilters {
+  /** Where the sale happened. Only manual entries carry a channel. */
+  channel?: OrderChannel;
+  /** PLATFORM (synced) or MANUAL (typed in here). */
+  source?: OrderSource;
+  paymentMethod?: PaymentMethodKind;
+  /** Matches orders holding at least one item of a product in this category. */
+  category?: string;
+}
+
 export function revenueOrdersWhere(
   storeId: string,
   range: DateRange,
+  filters: RevenueOrderFilters = {},
 ): Prisma.OrderWhereInput {
   return {
     storeId,
     placedAt: { gte: range.start, lt: range.end },
     status: { in: VALID_ORDER_STATUSES },
     paymentStatus: { in: VALID_PAYMENT_STATUSES },
+    ...(filters.channel ? { channel: filters.channel } : {}),
+    ...(filters.source ? { source: filters.source } : {}),
+    ...(filters.paymentMethod ? { paymentMethodKind: filters.paymentMethod } : {}),
+    // An order counts as "in a category" when any of its lines is, which is
+    // what an operator means when they ask how camisetas performed.
+    ...(filters.category
+      ? { items: { some: { product: { categories: { has: filters.category } } } } }
+      : {}),
   };
 }
 

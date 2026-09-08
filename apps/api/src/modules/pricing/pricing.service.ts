@@ -25,7 +25,11 @@ import {
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { resolveDateRange } from '../analytics/date-range';
 import { StoreScopeService } from '../stores/store-scope.service';
-import { FeeRulesService, revenueOrdersWhere } from './fee-rules.service';
+import {
+  FeeRulesService,
+  revenueOrdersWhere,
+  type RevenueOrderFilters,
+} from './fee-rules.service';
 import type {
   ListCostsQuery,
   PricingOverviewQuery,
@@ -204,8 +208,8 @@ export class PricingService {
     const rules = await this.feeRules.loadForEngine(store.id);
 
     const [currentOrders, previousOrders, variantsMissingCost] = await Promise.all([
-      this.loadProfitOrders(store.id, range),
-      this.loadProfitOrders(store.id, previous),
+      this.loadProfitOrders(store.id, range, query),
+      this.loadProfitOrders(store.id, previous, query),
       this.prisma.productVariant.count({
         where: { product: { storeId: store.id }, costPrice: null },
       }),
@@ -251,7 +255,7 @@ export class PricingService {
     const request = normalizePageRequest({ page: query.page, perPage: query.perPage });
 
     const orders = await this.prisma.order.findMany({
-      where: revenueOrdersWhere(store.id, range),
+      where: revenueOrdersWhere(store.id, range, query),
       select: PRODUCT_ORDER_SELECT,
     });
 
@@ -380,9 +384,13 @@ export class PricingService {
    * The alternative — a fee and a commission lookup per order — is the shape
    * that turns a 90-day view into thousands of round trips.
    */
-  private loadProfitOrders(storeId: string, range: DateRange): Promise<ProfitOrder[]> {
+  private loadProfitOrders(
+    storeId: string,
+    range: DateRange,
+    filters: RevenueOrderFilters = {},
+  ): Promise<ProfitOrder[]> {
     return this.prisma.order.findMany({
-      where: revenueOrdersWhere(storeId, range),
+      where: revenueOrdersWhere(storeId, range, filters),
       select: PROFIT_ORDER_SELECT,
     });
   }
@@ -453,6 +461,9 @@ export class PricingService {
       by: ['variantId'],
       where: {
         variantId: { in: variantIds },
+        // Deliberately unfiltered: this column answers "how much does this
+        // variant sell", which must not change when the operator narrows the
+        // profit view to one channel.
         order: revenueOrdersWhere(store.id, range),
       },
       _sum: { quantity: true },

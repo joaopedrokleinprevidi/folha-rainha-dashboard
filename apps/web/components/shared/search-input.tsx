@@ -29,9 +29,16 @@ export function SearchInput({
 
   // Keep the field honest when the URL changes from the outside (back/forward,
   // a cleared filter), without fighting the user while they type.
-  React.useEffect(() => {
+  //
+  // Realinhado DURANTE o render, e nao num efeito: um setValue dentro de efeito
+  // faz o React renderizar duas vezes por mudanca de URL, e e o que a regra
+  // react-hooks/set-state-in-effect aponta. Guardar o ultimo valor visto e
+  // comparar e o mesmo que o editor de custos faz.
+  const [seen, setSeen] = React.useState(current);
+  if (seen !== current) {
+    setSeen(current);
     setValue(current);
-  }, [current]);
+  }
 
   React.useEffect(() => {
     if (value === current) return;

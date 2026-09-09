@@ -257,6 +257,38 @@ const APPAREL_CATEGORIES: readonly Category[] = [
 
 const SIZES = ['P', 'M', 'G', 'GG'] as const;
 
+/**
+ * Que fatia do preço é custo, por categoria.
+ *
+ * Antes era `0.38 + rand() * 0.1` para tudo, o que punha as 326 variações entre
+ * 52% e 62% de margem bruta — nenhuma peça gorda, nenhuma magra, nenhuma no
+ * limite. A tela de "menor margem" existe justamente para achar as magras, e num
+ * catálogo assim ela não tem o que achar: ordena 326 números quase iguais.
+ *
+ * Uma loja de verdade tem a caneca em 70% e a oversize importada em 35%. Os
+ * intervalos abaixo são por categoria e largos de propósito.
+ */
+const COST_RATIO: Record<Category, readonly [number, number]> = {
+  Canecas: [0.26, 0.34],
+  'Porta Guias': [0.24, 0.32],
+  'Garrafas Squeeze': [0.3, 0.38],
+  'Camisetas Brancas': [0.4, 0.5],
+  'Camisetas Coloridas': [0.44, 0.54],
+  'Povo da Rua': [0.44, 0.56],
+  'Linha Santo Daime': [0.5, 0.62],
+  Oversize: [0.56, 0.68],
+};
+
+/**
+ * Uma em cada nove peças ativas é uma peça que quase não paga o próprio custo.
+ *
+ * Não é ruído: é o caso que a tela de precificação existe para encontrar. Sem
+ * nenhuma peça no limite, o operador nunca vê a ferramenta funcionar, e a
+ * primeira vez que ele vê é com dinheiro de verdade.
+ */
+const THIN_MARGIN_EVERY = 9;
+const THIN_COST_RATIO: readonly [number, number] = [0.7, 0.78];
+
 const CATEGORY_BLURB: Record<Category, string> = {
   'Camisetas Coloridas':
     'Malha 100% algodão penteado 30.1 tingida por reativo, gola ribana e serigrafia com tinta à base de água. Modelagem unissex, do P ao GG.',
@@ -708,6 +740,17 @@ function buildCatalog(): BuiltProduct[] {
     const onPromotion = chance(0.2);
     const largeSizeSurcharge = isApparel && chance(0.25) ? 1000 : 0;
 
+    // O custo é do PRODUTO, não da variação.
+    //
+    // Sorteá-lo dentro de `makeVariant` dava um custo diferente para cada
+    // tamanho da mesma camiseta — o P a R$ 35,71 e o GG a R$ 41,86 sobre o mesmo
+    // preço de R$ 89,90, sem nada no mundo explicando a diferença. É o tipo de
+    // dado que faz o operador desconfiar da tela e não do dado.
+    const thin = entry.status === 'ACTIVE' && index % THIN_MARGIN_EVERY === 0;
+    const [ratioMin, ratioMax] = thin ? THIN_COST_RATIO : COST_RATIO[entry.category];
+    const costRatio = ratioMin + rand() * (ratioMax - ratioMin);
+    const baseCostCents = Math.round(basePriceCents * costRatio);
+
     const variants: BuiltVariant[] = [];
 
     const makeVariant = (
@@ -724,7 +767,9 @@ function buildCatalog(): BuiltProduct[] {
       name,
       sku: `${entry.skuBase}-${suffix}`,
       priceCents,
-      costCents: Math.round(priceCents * (0.38 + rand() * 0.1)),
+      // O GG que custa R$ 10 mais caro leva mais tecido, e só isso muda o custo
+      // dele em relação aos outros tamanhos.
+      costCents: baseCostCents + Math.round((priceCents - basePriceCents) * 0.45),
       compareAtCents: onPromotion ? priceCents + 2000 : null,
       stock: 0, // assigned by allocateStock()
       position,
@@ -749,25 +794,77 @@ function buildCatalog(): BuiltProduct[] {
     return { entry, index, externalId, createdAt, updatedAt, publishedAt, variants };
   });
 
-  allocateStock(products.flatMap((product) => product.variants));
+  // O estoque não é alocado aqui: ele depende dos pedidos, que ainda não
+  // existem. Ver `allocateStockFromDemand`, chamada em `main` depois deles.
   return products;
 }
 
 /**
- * Stock is spread on purpose: ~8% of variants sold out, ~12% low, the rest
- * healthy. Exact counts (rather than per-variant rolls) so the inventory screen
- * always has something to show in each bucket.
+ * O estoque sai da DEMANDA de cada variação, não de um sorteio.
+ *
+ * `randInt(6, 60)` deixava 8.531 unidades em 326 variações — R$ 325 mil a custo
+ * numa loja que fatura R$ 40 mil por mês, ou dezesseis meses de cobertura. E não
+ * tinha relação nenhuma com o que cada peça vende: havia variações com 59
+ * unidades que nunca venderam nada, o que enchia a tela de capital parado de
+ * dinheiro que nenhuma loja desse porte teria imobilizado.
+ *
+ * Aqui a conta é a que um dono faz: quantas dessa peça eu vendo por mês, e
+ * quantos meses eu quero ter na mão. As que nunca venderam ficam com o resto de
+ * uma compra que não deu certo — duas, três peças —, e não com dois meses de um
+ * giro que não existe.
+ *
+ * As faltas são plantadas entre as que MAIS vendem, de propósito: a fila de
+ * reposição tem que ser a fila dos campeões, senão a tela manda repor o que não
+ * sai.
  */
-function allocateStock(variants: readonly BuiltVariant[]): void {
-  const order = shuffle(variants.map((_unused, index) => index));
-  const outOfStock = Math.round(variants.length * 0.08);
-  const lowStock = Math.round(variants.length * 0.12);
+function allocateStockFromDemand(
+  variants: readonly BuiltVariant[],
+  orders: readonly BuiltOrder[],
+): void {
+  const since = daysAgo(30).getTime();
+  const soldPerMonth = new Map<string, number>();
 
-  order.forEach((variantIndex, rank) => {
-    const variant = variants[variantIndex];
-    if (rank < outOfStock) variant.stock = 0;
-    else if (rank < outOfStock + lowStock) variant.stock = randInt(1, LOW_STOCK_THRESHOLD);
-    else variant.stock = randInt(6, 60);
+  for (const order of orders) {
+    if (!order.countsAsRevenue) continue;
+    if (order.placedAt.getTime() < since) continue;
+
+    for (const item of order.items) {
+      const key = item.externalVariantId;
+      if (typeof key !== 'string') continue;
+      soldPerMonth.set(key, (soldPerMonth.get(key) ?? 0) + (item.quantity ?? 0));
+    }
+  }
+
+  for (const variant of variants) {
+    const monthly = soldPerMonth.get(variant.externalId) ?? 0;
+
+    if (monthly === 0) {
+      // Sobra de compra, não estoque planejado. Uma parte nem isso tem.
+      variant.stock = chance(0.45) ? 0 : randInt(1, 4);
+      continue;
+    }
+
+    // De pouco menos de um mês a pouco mais de dois meses de cobertura.
+    const cover = 0.8 + rand() * 1.4;
+    variant.stock = Math.max(1, Math.round(monthly * cover));
+  }
+
+  // As faltas: entre os campeões, que é onde uma falta dói e onde ela aparece.
+  const ranked = [...variants]
+    .filter((variant) => (soldPerMonth.get(variant.externalId) ?? 0) > 0)
+    .sort(
+      (a, b) =>
+        (soldPerMonth.get(b.externalId) ?? 0) - (soldPerMonth.get(a.externalId) ?? 0),
+    );
+
+  const outOfStock = Math.round(ranked.length * 0.07);
+  const lowStock = Math.round(ranked.length * 0.13);
+
+  ranked.slice(0, outOfStock).forEach((variant) => {
+    variant.stock = 0;
+  });
+  ranked.slice(outOfStock, outOfStock + lowStock).forEach((variant) => {
+    variant.stock = randInt(1, LOW_STOCK_THRESHOLD);
   });
 }
 
@@ -891,6 +988,22 @@ const PAYMENT_GATEWAYS: Record<string, WeightedEntries<string>> = {
     ['PagSeguro', 2],
   ] as const,
 };
+
+/**
+ * De onde veio a venda.
+ *
+ * A vitrine é a maioria esmagadora e entra como `null` — nenhuma plataforma
+ * informa canal, e é justamente por isso que o campo existe. Mas uma loja que
+ * também vende por direct e em feira precisa aparecer no treino, senão as regras
+ * de custo condicionadas a canal nunca incidem sobre nada e o operador não vê a
+ * diferença quando liga ou desliga uma delas.
+ */
+const ORDER_CHANNEL_MIX: WeightedEntries<string | null> = [
+  [null, 78],
+  ['INSTAGRAM', 11],
+  ['WHATSAPP', 7],
+  ['IN_PERSON', 4],
+] as const;
 
 const SHIPPING_METHODS: WeightedEntries<string> = [
   ['Correios PAC', 8],
@@ -1206,6 +1319,7 @@ function buildOrders(
         [placedAt, paidAt, cancelledAt, closedAt].filter((date): date is Date => date !== null),
       );
       const externalId = `demo-o-${orderNumber}`;
+      const orderChannel = weightedPick(ORDER_CHANNEL_MIX);
       const row: Prisma.OrderCreateManyInput = {
         storeId: '', // filled in once the demo store id is known
         externalId,
@@ -1230,6 +1344,7 @@ function buildOrders(
         paymentMethodKind,
         cardBrand,
         installments,
+        channel: orderChannel as never,
         shippingMethod:
           shippingCents === 0 && netCents < 19900
             ? 'Retirada na loja'
@@ -1982,8 +2097,16 @@ const MONTHLY_REVENUE_GOAL = 40_000;
  */
 const OWNER_MONTHLY_SALARY = 3_500;
 
-/** Quantos meses de gasto o treino tem. Espelha a janela dos pedidos. */
-const EXPENSE_MONTHS = 6;
+/**
+ * Quantos meses de gasto o treino tem.
+ *
+ * Sete, e não seis, porque `WINDOW_DAYS = 180` põe pedidos a partir de meados do
+ * sétimo mês para trás. Com seis, o mês mais antigo tinha 42 pedidos e ZERO
+ * gastos — nem aluguel, nem assinatura, nem imposto — e estava a quatro cliques
+ * na seta de "mês anterior". Um mês que vende e não custa nada é um buraco
+ * visível no dado.
+ */
+const EXPENSE_MONTHS = 7;
 
 /** Primeiro dia do mês, N meses atrás, como data pura. */
 function monthStartUtc(monthsAgo: number): Date {
@@ -2025,18 +2148,21 @@ const DEMO_COST_RULES: readonly DemoCostRule[] = [
     notes: 'Caixa, papel de seda, lacre e cartão de agradecimento.',
   },
   {
-    label: 'Energia e maquinário',
+    label: 'Desgaste da prensa',
     scope: 'STORE',
     basis: 'PER_UNIT',
-    value: 1.35,
-    notes: 'Rateio da conta de luz e do desgaste da prensa por peça produzida.',
+    value: 0.35,
+    notes:
+      'Só o desgaste da máquina por peça prensada. A conta de luz está em Despesas — cobrar as duas contava a mesma energia duas vezes.',
   },
   {
-    label: 'Marketing',
-    scope: 'STORE',
+    label: 'Royalty de arte licenciada',
+    scope: 'CATEGORY',
+    categoryName: 'Linha Santo Daime',
     basis: 'PERCENT_OF_PRICE',
-    value: 8,
-    notes: 'Fatia do preço reservada para tráfego e conteúdo. Percentual de propósito: acompanha o preço.',
+    value: 4,
+    notes:
+      'Percentual pago ao artista por peça vendida desta linha. É por venda, e não aparece em Despesas.',
   },
   {
     label: 'Estampa',
@@ -2209,6 +2335,7 @@ const MONTHLY_EXPENSES: readonly {
 async function persistExpensesAndCapital(
   storeId: string,
   orders: readonly BuiltOrder[],
+  products: readonly BuiltProduct[],
 ): Promise<DemoExpenseTotals> {
   const rows: Prisma.ExpenseCreateManyInput[] = [];
 
@@ -2231,23 +2358,42 @@ async function persistExpensesAndCapital(
     });
   }
 
-  // Faturamento por mês, para os gastos que acompanham o movimento.
-  const revenueByMonth = new Map<number, { cents: number; orders: number }>();
+  // Faturamento e CMV por mês, para os gastos que acompanham o movimento.
+  const costByVariant = new Map<string, number>();
+  for (const product of products) {
+    for (const variant of product.variants) {
+      costByVariant.set(variant.externalId, variant.costCents);
+    }
+  }
+
+  const revenueByMonth = new Map<
+    number,
+    { cents: number; orders: number; cogsCents: number }
+  >();
   for (const order of orders) {
     if (!order.countsAsRevenue) continue;
     const months =
       (NOW.getFullYear() - order.placedAt.getFullYear()) * 12 +
       (NOW.getMonth() - order.placedAt.getMonth());
     if (months < 0 || months >= EXPENSE_MONTHS) continue;
-    const current = revenueByMonth.get(months) ?? { cents: 0, orders: 0 };
+
+    let cogs = 0;
+    for (const item of order.items) {
+      const key = item.externalVariantId;
+      if (typeof key !== 'string') continue;
+      cogs += (costByVariant.get(key) ?? 0) * (item.quantity ?? 0);
+    }
+
+    const current = revenueByMonth.get(months) ?? { cents: 0, orders: 0, cogsCents: 0 };
     revenueByMonth.set(months, {
       cents: current.cents + order.totalCents,
       orders: current.orders + 1,
+      cogsCents: current.cogsCents + cogs,
     });
   }
 
   for (let monthsAgo = EXPENSE_MONTHS - 1; monthsAgo >= 0; monthsAgo -= 1) {
-    const month = revenueByMonth.get(monthsAgo) ?? { cents: 0, orders: 0 };
+    const month = revenueByMonth.get(monthsAgo) ?? { cents: 0, orders: 0, cogsCents: 0 };
     const competenceMonth = monthStartUtc(monthsAgo);
     const revenue = month.cents / 100;
 
@@ -2256,7 +2402,11 @@ async function persistExpensesAndCapital(
       storeId,
       description: 'Tráfego pago (Meta Ads)',
       category: 'MARKETING' as never,
-      amount: Math.max(420, revenue * (0.055 + rand() * 0.02)).toFixed(2),
+      // 3% a 4,2% do faturamento. Estava em 5,5%–7,5% E havia uma regra de custo
+      // de "Marketing" de 8% do preço incidindo por venda: somadas, a loja de
+      // treino gastava 14% do faturamento em anúncio, e o mesmo dinheiro
+      // aparecia nas duas telas. A regra saiu; este ficou.
+      amount: Math.max(380, revenue * (0.03 + rand() * 0.012)).toFixed(2),
       recurrence: 'ONE_OFF',
       competenceMonth,
       recognitionMonths: 1,
@@ -2271,7 +2421,11 @@ async function persistExpensesAndCapital(
         storeId,
         description: 'Correios e transportadora',
         category: 'FRETE_ENVIO' as never,
-        amount: (month.orders * (16.5 + rand() * 4)).toFixed(2),
+        // O que a loja PERDE no frete, não o frete inteiro: o valor cobrado do
+        // cliente já entra no pedido, então lançar R$ 18,50 por envio por fora
+        // descontava duas vezes o mesmo transporte. Sobra a diferença entre o
+        // que foi cobrado e o que os Correios levaram.
+        amount: (month.orders * (3.2 + rand() * 1.8)).toFixed(2),
         recurrence: 'ONE_OFF',
         competenceMonth,
         recognitionMonths: 1,
@@ -2301,12 +2455,18 @@ async function persistExpensesAndCapital(
     // Compra de mercadoria: caixa agora, CMV quando a peça vende. Não entra no
     // resultado do mês por isso, e a tela precisa de um caso assim para
     // explicar a diferença.
-    if (monthsAgo % 2 === 1) {
+    //
+    // Dimensionada pelo CMV DAQUELE mês, e não sorteada. Antes eram três compras
+    // bimestrais de ~R$ 3,5 mil contra um CMV de R$ 62 mil no período: uma razão
+    // de 5,4x que nenhum balanço fecha, e o dono que somasse as duas telas via
+    // que a mercadoria vendida nunca tinha sido comprada.
+    const monthCogs = month.cogsCents / 100;
+    if (monthCogs > 0) {
       rows.push({
         storeId,
-        description: 'Compra de camisetas lisas',
+        description: 'Compra de camisetas lisas e insumos',
         category: 'COMPRA_MERCADORIA' as never,
-        amount: (2_400 + rand() * 2_100).toFixed(2),
+        amount: (monthCogs * (0.92 + rand() * 0.3)).toFixed(2),
         recurrence: 'ONE_OFF',
         competenceMonth,
         recognitionMonths: 1,
@@ -2318,7 +2478,7 @@ async function persistExpensesAndCapital(
         storeId,
         description: 'Frete da compra de tecido',
         category: 'FRETE_COMPRA' as never,
-        amount: (180 + rand() * 140).toFixed(2),
+        amount: (monthCogs * 0.035).toFixed(2),
         recurrence: 'ONE_OFF',
         competenceMonth,
         recognitionMonths: 1,
@@ -2388,7 +2548,10 @@ async function persistExpensesAndCapital(
     {
       storeId,
       direction: 'CONTRIBUTION',
-      amount: (8_000).toFixed(2),
+      // Dimensionado para cobrir o estoque inicial e a prensa. Com R$ 8 mil o
+      // dono teria posto menos do que a loja tem parado na prateleira, e a tela
+      // de capital ficava com uma identidade que não fecha.
+      amount: (22_000).toFixed(2),
       occurredOn: monthStartUtc(EXPENSE_MONTHS - 1),
       notes: 'Capital inicial: primeira compra de tecido e a prensa.',
     },
@@ -2421,7 +2584,7 @@ async function persistExpensesAndCapital(
     expenses: rows.length,
     monthlyExpenseTotal: MONTHLY_EXPENSES.reduce((sum, item) => sum + item.amount, 0),
     capital: capital.length,
-    contributed: 11_000,
+    contributed: 25_000,
     withdrawn: 3_700,
   };
 }
@@ -2597,6 +2760,13 @@ async function main(): Promise<void> {
   const customers = buildCustomers();
   const orders = buildCalibratedOrders(products, customers);
 
+  // Depois dos pedidos, e não antes: o estoque de cada variação é a cobertura da
+  // demanda dela, então ele não pode ser sorteado enquanto a demanda não existe.
+  allocateStockFromDemand(
+    products.flatMap((product) => product.variants),
+    orders,
+  );
+
   const { productIdByExternalId, variantIdByExternalId } = await persistCatalog(
     store.id,
     products,
@@ -2618,7 +2788,7 @@ async function main(): Promise<void> {
     productIdByExternalId,
     variantIdByExternalId,
   );
-  const spend = await persistExpensesAndCapital(store.id, orders);
+  const spend = await persistExpensesAndCapital(store.id, orders, products);
   const adjustments = await persistOrderAdjustments(store.id);
 
   report(products, customers, orders, itemCount, affiliate, manual, {

@@ -103,10 +103,13 @@ export function sheetScenarios(rules: readonly FeeRule[]): SheetScenarioShape[] 
 }
 
 /**
- * O custo da peça mais as regras, separado no que é fixo e no que é percentual.
+ * O custo da peça e as regras, separados em três.
  *
- * A separação não é cosmética: o percentual incide sobre o preço, que é a
- * incógnita, e é ele que torna a conta do preço sugerido circular.
+ * A separação não é cosmética. O percentual incide sobre o preço, que é a
+ * incógnita, e é ele que torna a conta do preço sugerido circular. E o custo da
+ * peça fica apartado das regras porque ele pode ser DESCONHECIDO: somá-lo como
+ * zero dentro de um total fazia a ficha responder com a maior tranquilidade
+ * sobre uma peça cujo custo ninguém tinha cadastrado.
  */
 export function toComposition(
   costPrice: number | null,
@@ -121,7 +124,8 @@ export function toComposition(
     .reduce((sum, rule) => sum + rule.value, 0);
 
   return {
-    fixedCost: round2((costPrice ?? 0) + fixed),
+    unitCost: costPrice === null ? null : round2(costPrice),
+    fixedRules: round2(fixed),
     percentCost: round2(percent),
   };
 }

@@ -26,10 +26,26 @@ import { round2 } from './profit';
  */
 
 export interface PriceComposition {
-  /** Custo por unidade que não depende do preço: a peça e as regras fixas. */
-  fixedCost: number;
+  /**
+   * O custo da peça pronta, cadastrado na fila de custos.
+   *
+   * Null NÃO é zero. Zero é "esta peça sai de graça"; null é "eu não sei o que
+   * ela custa", e a diferença entre os dois é a diferença entre uma tela que
+   * responde e uma tela que inventa. Somar as regras por cima de um null e
+   * responder assim mesmo era o que fazia a ficha sugerir R$ 7,18 e 95,9% de
+   * margem para uma peça de R$ 89,90 sem custo — três linhas abaixo do próprio
+   * aviso dizendo que sem custo não existe preço a sugerir.
+   */
+  unitCost: number | null;
+  /** Regras PER_UNIT que incidem nesta venda, somadas. Reais por peça. */
+  fixedRules: number;
   /** Custos que são percentual do preço — marketing, royalty. Em pontos (8 = 8%). */
   percentCost: number;
+}
+
+/** O total fixo por peça: o custo dela mais as regras que incidem. */
+export function fixedCostOf(composition: PriceComposition): number {
+  return round2((composition.unitCost ?? 0) + composition.fixedRules);
 }
 
 /**
@@ -59,8 +75,14 @@ export interface PriceOutcome {
   fixedCost: number;
   /** O que sobra depois de tudo. Negativo é prejuízo, e aparece como tal. */
   net: number;
-  /** Margem sobre o RECEBIDO. Null quando não entrou nada. */
+  /**
+   * Margem sobre o RECEBIDO. Null quando não entrou nada, e null também quando
+   * o custo da peça não é conhecido — nesse caso `net` está contando um custo
+   * que ninguém informou, e uma porcentagem em cima disso seria invenção.
+   */
   marginPercent: number | null;
+  /** False quando o custo da peça não foi cadastrado. */
+  costKnown: boolean;
 }
 
 /** O que sobra ao vender por `price` neste cenário. */
@@ -75,7 +97,7 @@ export function marginAt(
   const fee = round2((received * scenario.feePercent) / 100 + scenario.feeFixed);
   const commission = round2((received * scenario.commissionPercent) / 100);
   const percentCost = round2((received * composition.percentCost) / 100);
-  const fixedCost = round2(composition.fixedCost);
+  const fixedCost = fixedCostOf(composition);
 
   const net = round2(received - fee - commission - percentCost - fixedCost);
 
@@ -88,7 +110,11 @@ export function marginAt(
     percentCost,
     fixedCost,
     net,
-    marginPercent: received === 0 ? null : round2((net / received) * 100),
+    marginPercent:
+      received === 0 || composition.unitCost === null
+        ? null
+        : round2((net / received) * 100),
+    costKnown: composition.unitCost !== null,
   };
 }
 
@@ -106,7 +132,13 @@ export function suggestPrice(
   scenario: PriceScenario,
   targetMarginPercent: number,
 ): number | null {
-  const fixed = composition.fixedCost + scenario.feeFixed;
+  // Sem o custo da peça não existe preço a sugerir, por mais regras que existam.
+  // A checagem vem ANTES da soma de propósito: `fixed > 0` era verdadeiro com
+  // uma embalagem de R$ 2,80 e um custo nulo, e a conta seguia como se a peça
+  // fosse de graça.
+  if (composition.unitCost === null) return null;
+
+  const fixed = fixedCostOf(composition) + scenario.feeFixed;
   if (fixed <= 0) return null;
 
   const consumed =

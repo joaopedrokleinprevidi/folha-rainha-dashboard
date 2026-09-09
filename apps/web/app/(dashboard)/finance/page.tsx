@@ -36,6 +36,7 @@ export default async function FinancePage({
   ]);
 
   const { result, capital, coverage } = finance;
+  const progress = monthProgress(finance.month);
 
   return (
     <div>
@@ -106,6 +107,29 @@ export default async function FinancePage({
               </div>
             </dl>
 
+            {/*
+              O mês em curso compara parte com inteiro.
+              Todo dia 5 o aluguel, as assinaturas e o salário do dono já entraram
+              cheios, e a venda tem cinco dias. O resultado é negativo por
+              construção no começo de qualquer mês, e sem dizer isso a tela
+              parece estar afirmando que a loja está no vermelho.
+            */}
+            {progress ? (
+              <p className="mt-4 rounded-md border border-dashed p-3 text-xs text-muted-foreground">
+                <strong className="text-foreground">Mês em curso.</strong> São{' '}
+                {progress.elapsed} de {progress.total} dias de venda contra um mês inteiro de
+                custo fixo, então este número fica pior no começo do mês e melhora até o
+                fim.{' '}
+                <Link
+                  href={`/finance?month=${stepMonth(finance.month, -1)}`}
+                  className="underline underline-offset-4"
+                >
+                  Ver o mês fechado
+                </Link>
+                .
+              </p>
+            ) : null}
+
             {result.ownerSalaryMissing ? (
               <p className="mt-4 rounded-md border border-dashed p-3 text-xs text-muted-foreground">
                 <strong className="text-foreground">Seu salário está em branco.</strong>{' '}
@@ -118,13 +142,21 @@ export default async function FinancePage({
               </p>
             ) : null}
 
-            {result.isLoss && capital.inventoryAtCost > 0 ? (
+            {/*
+              O consolo só vale quando o dinheiro do mês virou mercadoria NESTE
+              mês. Antes a condição olhava `capital.inventoryAtCost` — o estoque
+              inteiro da loja, acumulado desde sempre — e o imprimia como
+              explicação de um prejuízo de um mês só: R$ 325 mil "viraram
+              prateleira" num mês em que a loja não comprou um real de
+              mercadoria. Consolo que não é verdade é pior que prejuízo.
+            */}
+            {result.isLoss && coverage.goodsPurchased > 0 ? (
               <p className="mt-3 flex gap-2 rounded-md bg-muted/60 p-3 text-xs">
                 <Package className="mt-0.5 size-4 shrink-0" aria-hidden />
                 <span>
-                  Você não perdeu {formatCurrency(Math.abs(result.result))} —{' '}
-                  {formatCurrency(capital.inventoryAtCost)} viraram mercadoria na
-                  prateleira.
+                  Do que saiu neste mês, {formatCurrency(coverage.goodsPurchased)}{' '}
+                  {coverage.goodsPurchased === 1 ? 'foi' : 'foram'} comprar mercadoria — isso
+                  não sumiu, virou peça na prateleira e volta como lucro quando vender.
                 </span>
               </p>
             ) : null}
@@ -201,32 +233,22 @@ export default async function FinancePage({
                     </p>
                   </div>
                   {/*
-                    O valor que aparece é o que ESTE mês levou, não o valor
-                    cheio do gasto. Um ensaio de R$ 1.800 reconhecido em seis
-                    meses imprimia R$ 1.800 aqui enquanto o total do mês contava
-                    R$ 300, e a lista somava R$ 1.500 mais do que o cabeçalho —
-                    quem conferisse na calculadora achava um erro que não
-                    existia, e parava de confiar na tela.
+                    O valor em destaque é o que ESTE mês levou, e a legenda diz
+                    por que ele difere do valor cheio quando difere. Sem isso, um
+                    ensaio de R$ 1.800 reconhecido em seis meses imprimia
+                    R$ 1.800 aqui enquanto o cabeçalho contava R$ 300, e a lista
+                    somava R$ 1.500 mais que o total — quem conferisse na
+                    calculadora achava um erro que não existia.
 
-                    Compra de mercadoria continua aparecendo pelo valor cheio,
-                    porque ela saiu do bolso inteira; o que ela não faz é entrar
-                    no resultado, e a legenda diz isso.
+                    São três casos, e cada um mostra um número diferente:
+                    o gasto do mês (o normal), o gasto de OUTRO mês que só saiu
+                    do bolso agora — o DAS vence no dia 20 do mês seguinte — e a
+                    compra de mercadoria, que saiu inteira mas não é gasto: ela
+                    virou peça na prateleira.
                   */}
                   <div className="text-right">
-                    <p className="font-medium">
-                      {formatCurrency(
-                        expense.affectsResult ? expense.recognizedThisMonth : expense.amount,
-                      )}
-                    </p>
-                    {!expense.affectsResult ? (
-                      <p className="text-xs text-muted-foreground">
-                        não é gasto do mês
-                      </p>
-                    ) : expense.recognizedThisMonth !== expense.amount ? (
-                      <p className="text-xs text-muted-foreground">
-                        {formatCurrency(expense.amount)} em {expense.recognitionMonths} meses
-                      </p>
-                    ) : null}
+                    <p className="font-medium">{formatCurrency(headlineAmount(expense))}</p>
+                    <ExpenseNote expense={expense} />
                   </div>
                 </li>
               ))}
@@ -236,6 +258,67 @@ export default async function FinancePage({
       </Card>
     </div>
   );
+}
+
+/**
+ * O número que a linha mostra em destaque.
+ *
+ * Nunca `amount` cru: o que interessa é o que este mês levou. Quando o mês não
+ * reconhece nada mas o dinheiro saiu — a parcela de imposto do mês passado que
+ * vence agora —, o destaque é o caixa, porque foi ele que aconteceu.
+ */
+function headlineAmount(expense: Expense): number {
+  if (!expense.affectsResult) return expense.amount;
+  if (expense.recognizedThisMonth === 0 && expense.cashThisMonth !== 0) {
+    return expense.cashThisMonth;
+  }
+  return expense.recognizedThisMonth;
+}
+
+/** Por que o número em destaque não é o valor cheio do gasto. */
+function ExpenseNote({ expense }: { expense: Expense }) {
+  if (!expense.affectsResult) {
+    return <p className="text-xs text-muted-foreground">não é gasto do mês</p>;
+  }
+
+  if (expense.recognizedThisMonth === 0 && expense.cashThisMonth !== 0) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        saiu agora, é gasto de{' '}
+        {expense.competenceMonth ? formatMonth(expense.competenceMonth) : 'outro mês'}
+      </p>
+    );
+  }
+
+  if (expense.recognitionMonths > 1 && expense.recognizedThisMonth !== expense.amount) {
+    return (
+      <p className="text-xs text-muted-foreground">
+        {formatCurrency(expense.amount)} divididos em {expense.recognitionMonths} meses
+      </p>
+    );
+  }
+
+  return null;
+}
+
+/**
+ * Quantos dias do mês já correram, e null quando o mês já fechou.
+ *
+ * Compara o mês pedido com HOJE em UTC de propósito: a diferença de fuso muda a
+ * contagem em um dia perto da virada, e um dia a mais ou a menos aqui não muda a
+ * frase — o que mudaria é afirmar "mês em curso" sobre um mês que já terminou.
+ */
+function monthProgress(month: string): { elapsed: number; total: number } | null {
+  const [year, index] = month.split('-').map(Number);
+  if (!year || !index) return null;
+
+  const today = new Date();
+  if (today.getUTCFullYear() !== year || today.getUTCMonth() + 1 !== index) return null;
+
+  return {
+    elapsed: today.getUTCDate(),
+    total: new Date(Date.UTC(year, index, 0)).getUTCDate(),
+  };
 }
 
 function Line({ label, value }: { label: string; value: number }) {

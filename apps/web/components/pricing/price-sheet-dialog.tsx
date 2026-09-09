@@ -1,9 +1,12 @@
 'use client';
 
 import * as React from 'react';
-import { Loader2, TriangleAlert } from 'lucide-react';
+import { Check, Loader2, TriangleAlert } from 'lucide-react';
+import { toast } from 'sonner';
 
 import { loadPriceSheet } from '@/app/(dashboard)/pricing/costs/actions';
+import { updateVariant } from '@/app/(dashboard)/products/actions';
+import { Button } from '@/components/ui/button';
 import {
   ORDER_CHANNEL_LABELS,
   formatPercentValue,
@@ -26,6 +29,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { formatCurrency } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import type {
   OrderChannel,
@@ -51,12 +55,18 @@ import type {
 
 interface PriceSheetDialogProps {
   variantId: string | null;
+  /** Necessário para APLICAR o preço: o endpoint é por produto e variação. */
+  productId: string | null;
   onClose: () => void;
 }
 
 const CHANNELS = Object.keys(ORDER_CHANNEL_LABELS) as OrderChannel[];
 
-export function PriceSheetDialog({ variantId, onClose }: PriceSheetDialogProps) {
+export function PriceSheetDialog({
+  variantId,
+  productId,
+  onClose,
+}: PriceSheetDialogProps) {
   const [targetMargin, setTargetMargin] = React.useState('60');
   const [commission, setCommission] = React.useState('0');
   const [pixDiscount, setPixDiscount] = React.useState('0');
@@ -68,6 +78,7 @@ export function PriceSheetDialog({ variantId, onClose }: PriceSheetDialogProps) 
   );
   const [loading, setLoading] = React.useState(false);
   const [scenarioKey, setScenarioKey] = React.useState<string | null>(null);
+  const [applying, startApplying] = React.useTransition();
 
   // Um pedido por parada de digitação, não por tecla: a conta é do servidor, e
   // cada tecla seria uma requisição que ninguém pediu.
@@ -241,7 +252,27 @@ export function PriceSheetDialog({ variantId, onClose }: PriceSheetDialogProps) 
               </table>
             </div>
 
-            {selected ? <Breakdown scenario={selected} /> : null}
+            {selected ? (
+              <Breakdown
+                scenario={selected}
+                onApply={
+                  // Só existe botão quando existe preço a aplicar E quando quem
+                  // abriu a ficha disse de qual produto ela é. Aplicar preço é a
+                  // única coisa nesta tela que sai daqui e chega na vitrine.
+                  productId !== null && variantId !== null && selected.suggestedPrice !== null
+                    ? () =>
+                        applyPrice(
+                          productId,
+                          variantId,
+                          selected.suggestedPrice as number,
+                          sheet.price,
+                          startApplying,
+                        )
+                    : undefined
+                }
+                applying={applying}
+              />
+            ) : null}
 
             <dl className="space-y-1 rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
               {Object.entries(sheet.definitions).map(([key, text]) => (
@@ -365,7 +396,15 @@ function ScenarioRow({
  * quando já foi descontado em outro lugar do painel. Ver não é contar duas
  * vezes — o total da coluna é o que sobra, uma vez só.
  */
-function Breakdown({ scenario }: { scenario: PriceSheetScenario }) {
+function Breakdown({
+  scenario,
+  onApply,
+  applying,
+}: {
+  scenario: PriceSheetScenario;
+  onApply?: () => void;
+  applying?: boolean;
+}) {
   const rows: Array<{ label: string; today: number; suggested: number | null; sign: -1 | 1 }> = [
     { label: 'Preço de etiqueta', today: scenario.current.price, suggested: scenario.suggested?.price ?? null, sign: 1 },
     { label: 'Desconto no checkout', today: scenario.current.discount, suggested: scenario.suggested?.discount ?? null, sign: -1 },
@@ -377,11 +416,23 @@ function Breakdown({ scenario }: { scenario: PriceSheetScenario }) {
 
   return (
     <div className="rounded-lg border">
-      <div className="flex flex-wrap items-baseline justify-between gap-2 border-b px-4 py-2.5">
-        <h4 className="font-medium">{scenario.label}: de onde vem cada real</h4>
-        <span className="text-xs text-muted-foreground">
-          Recebido de <Money value={scenario.current.received} /> hoje
-        </span>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5">
+        <div className="min-w-0">
+          <h4 className="font-medium">{scenario.label}: de onde vem cada real</h4>
+          <span className="text-xs text-muted-foreground">
+            Recebido de <Money value={scenario.current.received} /> hoje
+          </span>
+        </div>
+        {onApply && scenario.suggestedPrice !== null ? (
+          <Button size="sm" variant="outline" onClick={onApply} disabled={applying}>
+            {applying ? (
+              <Loader2 className="animate-spin" aria-hidden />
+            ) : (
+              <Check aria-hidden />
+            )}
+            Aplicar <Money value={scenario.suggestedPrice} />
+          </Button>
+        ) : null}
       </div>
 
       <table className="w-full text-sm">
@@ -526,6 +577,40 @@ function Field({
       />
     </div>
   );
+}
+
+/**
+ * A única escrita desta tela, e a que sai daqui.
+ *
+ * O resto da ficha é um "e se": ela lê, calcula e não toca em nada. Aplicar o
+ * preço é outra coisa — preço é dado da vitrine e vai para a plataforma —, então
+ * a confirmação diz os dois números antes de agir, e diz para onde vai.
+ */
+function applyPrice(
+  productId: string,
+  variantId: string,
+  suggested: number,
+  currentPrice: number,
+  start: React.TransitionStartFunction,
+): void {
+  const ok = window.confirm(
+    `Mudar o preço de ${formatCurrency(currentPrice)} para ${formatCurrency(suggested)}?\n\n` +
+      'Preço é dado da vitrine: isto vai para a sua loja e passa a valer para quem estiver ' +
+      'comprando. Só esta variação é alterada.',
+  );
+  if (!ok) return;
+
+  start(async () => {
+    const result = await updateVariant(productId, variantId, { price: suggested });
+
+    if (!result.ok) {
+      toast.error(result.message);
+      return;
+    }
+
+    toast.success(`Preço atualizado para ${formatCurrency(suggested)}.`);
+    if (result.warning) toast.warning(result.warning);
+  });
 }
 
 function clamp(value: number, min: number, max: number): number {

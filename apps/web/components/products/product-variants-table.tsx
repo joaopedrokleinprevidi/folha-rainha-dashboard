@@ -5,6 +5,7 @@ import { Loader2, Pencil, TriangleAlert } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { updateVariant } from '@/app/(dashboard)/products/actions';
+import { SetProductPriceDialog } from '@/components/products/set-product-price-dialog';
 import { StockLevelBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -73,22 +74,41 @@ function variantLabel(variant: ProductVariantDto, index: number): string {
 
 interface ProductVariantsTableProps {
   productId: string;
+  productName: string;
   variants: ProductVariantDto[];
 }
 
-export function ProductVariantsTable({ productId, variants }: ProductVariantsTableProps) {
+export function ProductVariantsTable({
+  productId,
+  productName,
+  variants,
+}: ProductVariantsTableProps) {
   const [editing, setEditing] = React.useState<ProductVariantDto | null>(null);
 
   return (
     <Card className="gap-0 pb-0">
       <CardHeader className="pb-6">
-        <CardTitle>Variações</CardTitle>
-        <CardDescription>
-          {variants.length === 1
-            ? '1 variação cadastrada.'
-            : `${formatNumber(variants.length)} variações cadastradas.`}{' '}
-          A margem usa (preço − custo) ÷ preço.
-        </CardDescription>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <CardTitle>Variações</CardTitle>
+            <CardDescription>
+              {variants.length === 1
+                ? '1 variação cadastrada.'
+                : `${formatNumber(variants.length)} variações cadastradas.`}{' '}
+              A margem usa (preço − custo) ÷ preço.
+            </CardDescription>
+          </div>
+          {/* O espelho do "Custo p/ todas" da fila de custos: o custo tinha
+              campo de nível produto e o preço não tinha nenhum, então mudar o
+              preço de uma camiseta de quatro tamanhos eram quatro diálogos. */}
+          {variants.length > 1 ? (
+            <SetProductPriceDialog
+              productId={productId}
+              productName={productName}
+              variants={variants}
+            />
+          ) : null}
+        </div>
       </CardHeader>
 
       <CardContent className="px-0">

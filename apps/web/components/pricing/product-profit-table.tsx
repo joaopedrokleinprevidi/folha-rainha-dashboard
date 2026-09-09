@@ -35,7 +35,7 @@ export function ProductProfitTable({ rows }: { rows: ProductProfitRow[] }) {
           <TableHead className="text-right">Receita líquida</TableHead>
           <TableHead className="text-right">CMV</TableHead>
           <TableHead className="text-right">Lucro bruto</TableHead>
-          <TableHead className="text-right">Margem</TableHead>
+          <TableHead className="text-right">Margem bruta</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>

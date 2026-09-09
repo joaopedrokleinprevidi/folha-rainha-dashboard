@@ -44,6 +44,9 @@ export default async function PricingCostsPage({
   // The work list is the default view: what is missing is what needs typing.
   const missing = missingParam !== 'false' && missingParam !== '0';
 
+  /** True quando o filtro foi solto sozinho por não haver nada faltando. */
+  let showingAll = false;
+
   const query = buildQuery({
     page: readPageParam(params),
     perPage: PER_PAGE,
@@ -56,6 +59,21 @@ export default async function PricingCostsPage({
 
   try {
     data = await apiFetch<CostsResponse>(`/pricing/costs${query}`);
+
+    // A fila de trabalho vazia é uma boa notícia, mas mostrá-la como tela vazia
+    // faz a ferramenta de cadastro se apresentar como uma tela que não cadastra
+    // nada — e essa é exatamente a loja em que o dono foi procurar onde
+    // precificar. Sem nada faltando, a tela cai para o catálogo inteiro.
+    if (missing && data.total === 0) {
+      data = await apiFetch<CostsResponse>(
+        `/pricing/costs${buildQuery({
+          page: readPageParam(params),
+          perPage: PER_PAGE,
+          search: search || undefined,
+        })}`,
+      );
+      showingAll = true;
+    }
   } catch (error) {
     // Anything that is not an API error — a redirect to /login above all — has
     // to keep bubbling.
@@ -133,7 +151,11 @@ export default async function PricingCostsPage({
           }
         />
       ) : (
-        <CostEditor data={sortByDemand(data)} search={search} missing={missing} />
+        <CostEditor
+          data={sortByDemand(data)}
+          search={search}
+          missing={missing && !showingAll}
+        />
       )}
     </div>
   );

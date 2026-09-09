@@ -6,7 +6,7 @@ import {
 } from './suggested-price';
 
 function composition(overrides: Partial<PriceComposition> = {}): PriceComposition {
-  return { fixedCost: 28.2, percentCost: 8, ...overrides };
+  return { unitCost: 20, fixedRules: 8.2, percentCost: 8, ...overrides };
 }
 
 function scenario(overrides: Partial<PriceScenario> = {}): PriceScenario {
@@ -22,7 +22,7 @@ function scenario(overrides: Partial<PriceScenario> = {}): PriceScenario {
 
 describe('marginAt — o que sobra de um preço', () => {
   it('desconta o custo fixo e devolve a margem sobre o que a loja recebeu', () => {
-    const result = marginAt(100, composition({ fixedCost: 40, percentCost: 0 }), scenario());
+    const result = marginAt(100, composition({ unitCost: 40, fixedRules: 0, percentCost: 0 }), scenario());
 
     expect(result.received).toBe(100);
     expect(result.net).toBe(60);
@@ -31,7 +31,7 @@ describe('marginAt — o que sobra de um preço', () => {
 
   /** A porcentagem incide sobre a venda, não sobre o custo. */
   it('cobra um custo percentual em cima do valor da venda', () => {
-    const result = marginAt(100, composition({ fixedCost: 40, percentCost: 10 }), scenario());
+    const result = marginAt(100, composition({ unitCost: 40, fixedRules: 0, percentCost: 10 }), scenario());
 
     expect(result.percentCost).toBe(10);
     expect(result.net).toBe(50);
@@ -45,7 +45,7 @@ describe('marginAt — o que sobra de um preço', () => {
   it('reduz o recebido pelo desconto antes de qualquer taxa', () => {
     const result = marginAt(
       100,
-      composition({ fixedCost: 0, percentCost: 0 }),
+      composition({ unitCost: 0, fixedRules: 0, percentCost: 0 }),
       scenario({ discountPercent: 5, feePercent: 10 }),
     );
 
@@ -58,7 +58,7 @@ describe('marginAt — o que sobra de um preço', () => {
   it('soma a parte fixa da taxa do adquirente', () => {
     const result = marginAt(
       100,
-      composition({ fixedCost: 0, percentCost: 0 }),
+      composition({ unitCost: 0, fixedRules: 0, percentCost: 0 }),
       scenario({ feePercent: 1, feeFixed: 0.4 }),
     );
 
@@ -68,7 +68,7 @@ describe('marginAt — o que sobra de um preço', () => {
   it('desconta a comissão do parceiro sobre o que entrou', () => {
     const result = marginAt(
       100,
-      composition({ fixedCost: 0, percentCost: 0 }),
+      composition({ unitCost: 0, fixedRules: 0, percentCost: 0 }),
       scenario({ commissionPercent: 10 }),
     );
 
@@ -77,14 +77,14 @@ describe('marginAt — o que sobra de um preço', () => {
   });
 
   it('mostra prejuízo como prejuízo', () => {
-    const result = marginAt(30, composition({ fixedCost: 40, percentCost: 0 }), scenario());
+    const result = marginAt(30, composition({ unitCost: 40, fixedRules: 0, percentCost: 0 }), scenario());
 
     expect(result.net).toBe(-10);
     expect(result.marginPercent).toBeLessThan(0);
   });
 
   it('não divide por zero quando a venda não rendeu nada', () => {
-    const result = marginAt(0, composition({ fixedCost: 10, percentCost: 0 }), scenario());
+    const result = marginAt(0, composition({ unitCost: 10, fixedRules: 0, percentCost: 0 }), scenario());
 
     expect(result.marginPercent).toBeNull();
   });
@@ -97,10 +97,10 @@ describe('suggestPrice — quanto cobrar', () => {
    * seria 37,5%, não 60%.
    */
   it('resolve a margem de verdade, não o markup', () => {
-    const price = suggestPrice(composition({ fixedCost: 40, percentCost: 0 }), scenario(), 60);
+    const price = suggestPrice(composition({ unitCost: 40, fixedRules: 0, percentCost: 0 }), scenario(), 60);
 
     expect(price).toBe(100);
-    expect(marginAt(price as number, composition({ fixedCost: 40, percentCost: 0 }), scenario())
+    expect(marginAt(price as number, composition({ unitCost: 40, fixedRules: 0, percentCost: 0 }), scenario())
       .marginPercent).toBe(60);
   });
 
@@ -109,7 +109,7 @@ describe('suggestPrice — quanto cobrar', () => {
    * a incógnita. Resolver iterativamente ou ignorar dá número errado.
    */
   it('fecha a conta mesmo com custos percentuais em cima do preço', () => {
-    const comp = composition({ fixedCost: 28.2, percentCost: 8 });
+    const comp = composition({ unitCost: 28.2, fixedRules: 0, percentCost: 8 });
     const scn = scenario({ feePercent: 0.99 });
 
     const price = suggestPrice(comp, scn, 60) as number;
@@ -119,7 +119,7 @@ describe('suggestPrice — quanto cobrar', () => {
   });
 
   it('devolve o preço de etiqueta, já compensando o desconto que será dado', () => {
-    const comp = composition({ fixedCost: 47.5, percentCost: 0 });
+    const comp = composition({ unitCost: 47.5, fixedRules: 0, percentCost: 0 });
     const scn = scenario({ discountPercent: 5 });
 
     const price = suggestPrice(comp, scn, 50) as number;
@@ -136,7 +136,7 @@ describe('suggestPrice — quanto cobrar', () => {
    */
   it('avisa que não existe preço possível em vez de cuspir um absurdo', () => {
     const impossible = suggestPrice(
-      composition({ fixedCost: 40, percentCost: 50 }),
+      composition({ unitCost: 40, fixedRules: 0, percentCost: 50 }),
       scenario({ feePercent: 10, commissionPercent: 10 }),
       40,
     );
@@ -149,6 +149,40 @@ describe('suggestPrice — quanto cobrar', () => {
   });
 
   it('sem custo cadastrado não inventa preço', () => {
-    expect(suggestPrice(composition({ fixedCost: 0, percentCost: 0 }), scenario(), 60)).toBeNull();
+    expect(suggestPrice(composition({ unitCost: 0, fixedRules: 0, percentCost: 0 }), scenario(), 60)).toBeNull();
+  });
+});
+
+describe('sem custo da peça cadastrado', () => {
+  // O custo em branco nao e zero: e "nao sei". Uma peca sem custo com uma
+  // unica regra de embalagem de R$ 2,80 devolvia preco sugerido de R$ 7,18 e
+  // margem de 95,9% — numeros que o painel imprimia ao lado do proprio aviso
+  // dizendo que sem custo nao existe preco a sugerir.
+  it('nao sugere preco, mesmo havendo regras por unidade', () => {
+    const semCusto = composition({ unitCost: null, fixedRules: 2.8, percentCost: 0 });
+
+    expect(suggestPrice(semCusto, scenario(), 60)).toBeNull();
+  });
+
+  it('nao sugere preco nem quando a taxa fixa do cenario existe', () => {
+    const semCusto = composition({ unitCost: null, fixedRules: 0, percentCost: 0 });
+
+    expect(suggestPrice(semCusto, scenario({ feeFixed: 0.49 }), 60)).toBeNull();
+  });
+
+  it('nao devolve margem: o que sobra e desconhecido, nao 95,9%', () => {
+    const outcome = marginAt(89.9, composition({ unitCost: null, fixedRules: 2.8 }), scenario());
+
+    expect(outcome.marginPercent).toBeNull();
+    expect(outcome.costKnown).toBe(false);
+  });
+
+  it('com o custo cadastrado, volta a responder', () => {
+    const comCusto = composition({ unitCost: 40, fixedRules: 2.8, percentCost: 0 });
+    const outcome = marginAt(89.9, comCusto, scenario());
+
+    expect(outcome.costKnown).toBe(true);
+    expect(outcome.fixedCost).toBe(42.8);
+    expect(outcome.marginPercent).toBe(52.39);
   });
 });

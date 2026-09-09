@@ -104,9 +104,10 @@ describe('sheetScenarios', () => {
 });
 
 describe('toComposition', () => {
-  it('sem custo cadastrado, só as regras entram', () => {
+  it('sem custo cadastrado, o custo da peça fica null e as regras seguem à parte', () => {
     expect(toComposition(null, [costRule({ value: 3.5 })])).toEqual({
-      fixedCost: 3.5,
+      unitCost: null,
+      fixedRules: 3.5,
       percentCost: 0,
     });
   });
@@ -117,7 +118,7 @@ describe('toComposition', () => {
       costRule({ id: 'b', label: 'Estampa', value: 8 }),
     ]);
 
-    expect(composition).toEqual({ fixedCost: 43.5, percentCost: 0 });
+    expect(composition).toEqual({ unitCost: 32, fixedRules: 11.5, percentCost: 0 });
   });
 
   it('mantém o percentual em PONTOS, não em reais — ele incide sobre a incógnita', () => {
@@ -126,11 +127,11 @@ describe('toComposition', () => {
       costRule({ id: 'roy', label: 'Royalty', basis: 'PERCENT_OF_PRICE', value: 2.5 }),
     ]);
 
-    expect(composition).toEqual({ fixedCost: 32, percentCost: 10.5 });
+    expect(composition).toEqual({ unitCost: 32, fixedRules: 0, percentCost: 10.5 });
   });
 
   it('nenhuma regra e nenhum custo é uma composição vazia, não um erro', () => {
-    expect(toComposition(null, [])).toEqual({ fixedCost: 0, percentCost: 0 });
+    expect(toComposition(null, [])).toEqual({ unitCost: null, fixedRules: 0, percentCost: 0 });
   });
 });
 

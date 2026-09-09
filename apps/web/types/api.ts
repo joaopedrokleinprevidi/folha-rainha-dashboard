@@ -1090,8 +1090,10 @@ export interface CreateCostRuleInput {
  */
 
 export interface PriceComposition {
-  /** Custo por peça que não depende do preço: a peça e as regras fixas. */
-  fixedCost: number;
+  /** O custo da peça. Null é "não sei", e nunca zero. */
+  unitCost: number | null;
+  /** Regras PER_UNIT que incidem nesta venda, somadas. */
+  fixedRules: number;
   /** Custos que são percentual do preço, em pontos (8 = 8%). */
   percentCost: number;
 }
@@ -1107,8 +1109,10 @@ export interface PriceOutcome {
   fixedCost: number;
   /** O que sobra depois de tudo. Negativo é prejuízo, e aparece como tal. */
   net: number;
-  /** Margem sobre o RECEBIDO. Null quando não entrou nada. */
+  /** Margem sobre o RECEBIDO. Null quando não entrou nada, ou sem custo cadastrado. */
   marginPercent: number | null;
+  /** False quando o custo da peça não foi cadastrado. */
+  costKnown: boolean;
 }
 
 export interface PriceSheetComponent {

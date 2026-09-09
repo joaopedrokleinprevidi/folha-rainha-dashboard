@@ -3,10 +3,12 @@ import Link from 'next/link';
 import {
   CreditCard,
   Handshake,
+  Layers,
   Package,
   PackageSearch,
   Percent,
   SlidersHorizontal,
+  Tags,
   TrendingUp,
   Wallet,
 } from 'lucide-react';
@@ -114,6 +116,26 @@ export default async function PricingPage({
           overview.ordersConsidered === 1 ? 'pedido considerado' : 'pedidos considerados'
         }`}
       >
+        {/*
+          Entrada fixa, e não condicional.
+          Os três links que existiam para /pricing/costs só apareciam quando
+          FALTAVA custo — o banner de aviso, o alerta do resultado do mês e o
+          "—" da coluna de custo na reposição. Numa loja com tudo cadastrado os
+          três somem juntos e a tela de cadastro fica alcançável só por URL, o
+          que é exatamente a loja em que o dono foi procurar e não achou.
+        */}
+        <Button asChild variant="outline" size="sm">
+          <Link href="/pricing/costs">
+            <Tags aria-hidden />
+            Custos dos produtos
+          </Link>
+        </Button>
+        <Button asChild variant="outline" size="sm">
+          <Link href="/pricing/cost-rules">
+            <Layers aria-hidden />
+            Regras de custo
+          </Link>
+        </Button>
         <RefreshButton />
       </PageHeader>
 
@@ -244,8 +266,9 @@ export default async function PricingPage({
             <div className="min-w-0">
               <p className="font-display text-base text-foreground">Lucro por produto</p>
               <p className="text-xs text-muted-foreground">
-                Receita menos custo da mercadoria. Taxas e comissões pertencem ao pedido, não
-                ao item.
+                Margem bruta: receita menos o custo da mercadoria, e nada mais. Não desconta
+                taxa de pagamento, comissão nem custos por regra — por isso é maior que a
+                margem do topo da tela.
               </p>
             </div>
             <ProductProfitSort value={sort} />

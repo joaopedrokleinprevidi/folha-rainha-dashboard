@@ -118,7 +118,11 @@ export default async function ProductDetailPage({ params }: ProductPageProps) {
       </div>
 
       <div className="mt-6">
-        <ProductVariantsTable productId={product.id} variants={product.variants} />
+        <ProductVariantsTable
+          productId={product.id}
+          productName={product.name}
+          variants={product.variants}
+        />
       </div>
     </>
   );

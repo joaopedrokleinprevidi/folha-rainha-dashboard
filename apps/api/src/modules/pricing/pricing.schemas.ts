@@ -284,6 +284,9 @@ const costRuleShape = {
   value: z.coerce.number().min(0).max(1_000_000),
   startsOn: z.coerce.date().optional(),
   endsOn: z.coerce.date().optional(),
+  /** Vazio significa "sempre". O caso comum nao pode exigir preenchimento. */
+  paymentMethods: z.array(z.enum(PAYMENT_METHODS)).default([]),
+  channels: z.array(z.enum(ORDER_CHANNELS)).default([]),
   priority: z.coerce.number().int().min(0).max(1000).default(0),
   isActive: z.coerce.boolean().default(true),
   notes: z.string().trim().max(2000).optional(),
@@ -338,5 +341,8 @@ export interface CostRuleDto {
   endsOn: string | null;
   priority: number;
   isActive: boolean;
+  /** Vazio significa "sempre". */
+  paymentMethods: PaymentMethodKind[];
+  channels: (typeof ORDER_CHANNELS)[number][];
   notes: string | null;
 }

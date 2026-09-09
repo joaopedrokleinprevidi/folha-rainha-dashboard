@@ -19,6 +19,8 @@ function rule(overrides: Partial<CostRule> = {}): CostRule {
     endsOn: null,
     priority: 0,
     isActive: true,
+    paymentMethods: [],
+    channels: [],
     ...overrides,
   };
 }
@@ -130,6 +132,81 @@ describe('resolveCostRules — specificity, per label', () => {
     });
 
     expect(resolveCostRules([low, high], CANECA, ON)[0].id).toBe('high');
+  });
+});
+
+describe('resolveCostRules — condições de venda', () => {
+  /**
+   * Um custo pode existir só em certas vendas: a taxa de embalagem para
+   * envio não vale no balcão, e um brinde de campanha só vale no Pix. Uma
+   * regra sem condição vale sempre — é o caso comum e não pode exigir
+   * preenchimento.
+   */
+  it('aplica uma regra sem condição a qualquer venda', () => {
+    const sempre = rule({ paymentMethods: [], channels: [] });
+
+    expect(
+      resolveCostRules([sempre], CANECA, ON, { paymentMethod: 'PIX', channel: 'ONLINE_STORE' }),
+    ).toHaveLength(1);
+  });
+
+  it('aplica a regra só no meio de pagamento que ela nomeia', () => {
+    const soPix = rule({ paymentMethods: ['PIX'] });
+
+    expect(
+      resolveCostRules([soPix], CANECA, ON, { paymentMethod: 'PIX', channel: null }),
+    ).toHaveLength(1);
+    expect(
+      resolveCostRules([soPix], CANECA, ON, { paymentMethod: 'CREDIT_CARD', channel: null }),
+    ).toHaveLength(0);
+  });
+
+  it('aplica a regra só no canal que ela nomeia', () => {
+    const soBalcao = rule({ channels: ['IN_PERSON'] });
+
+    expect(
+      resolveCostRules([soBalcao], CANECA, ON, { paymentMethod: null, channel: 'IN_PERSON' }),
+    ).toHaveLength(1);
+    expect(
+      resolveCostRules([soBalcao], CANECA, ON, { paymentMethod: null, channel: 'INSTAGRAM' }),
+    ).toHaveLength(0);
+  });
+
+  it('exige as duas condições quando a regra declara as duas', () => {
+    const soPixNoBalcao = rule({ paymentMethods: ['PIX'], channels: ['IN_PERSON'] });
+
+    expect(
+      resolveCostRules([soPixNoBalcao], CANECA, ON, {
+        paymentMethod: 'PIX',
+        channel: 'IN_PERSON',
+      }),
+    ).toHaveLength(1);
+    expect(
+      resolveCostRules([soPixNoBalcao], CANECA, ON, {
+        paymentMethod: 'PIX',
+        channel: 'ONLINE_STORE',
+      }),
+    ).toHaveLength(0);
+  });
+
+  /**
+   * Um pedido sincronizado não tem canal — nenhuma plataforma reporta um. Uma
+   * regra condicionada a canal não pode se aplicar por acidente a ele.
+   */
+  it('não aplica uma regra condicionada quando a venda não diz a condição', () => {
+    const soPix = rule({ paymentMethods: ['PIX'] });
+
+    expect(
+      resolveCostRules([soPix], CANECA, ON, { paymentMethod: null, channel: null }),
+    ).toHaveLength(0);
+  });
+
+  /** Sem contexto de venda — a tela de simulação — as condicionais ficam de fora. */
+  it('ignora regras condicionadas quando não há venda para avaliar', () => {
+    const sempre = rule({ id: 'a' });
+    const soPix = rule({ id: 'b', label: 'Brinde', paymentMethods: ['PIX'] });
+
+    expect(resolveCostRules([sempre, soPix], CANECA, ON).map((r) => r.id)).toEqual(['a']);
   });
 });
 

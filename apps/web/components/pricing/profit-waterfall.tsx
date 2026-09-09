@@ -147,9 +147,14 @@ function buildSteps(
     },
   ];
 
+  // Toda dedução que o motor aplica precisa estar AQUI. `ruleCosts` ficou de
+  // fora quando as regras de custo entraram, e a omissão era invisível só
+  // porque nenhuma regra existia: na primeira regra criada, a cascata deixaria
+  // de fechar no lucro líquido sem nenhuma linha explicando a diferença.
   const deductions = [
     { key: 'discounts', label: 'Descontos', value: breakdown.discounts },
     { key: 'cogs', label: 'CMV', value: breakdown.cogs },
+    { key: 'ruleCosts', label: 'Custos por regra', value: breakdown.ruleCosts },
     { key: 'paymentFee', label: 'Taxas de pagamento', value: breakdown.paymentFee },
     { key: 'commissions', label: 'Comissões', value: breakdown.commissions },
     { key: 'adjustments', label: 'Ajustes', value: breakdown.adjustments },

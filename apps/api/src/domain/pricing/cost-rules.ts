@@ -1,4 +1,4 @@
-import { round2 } from './profit';
+import { round2, type PaymentMethodKind } from './profit';
 
 /**
  * Costs that apply to every sale of something, without being typed into each
@@ -40,7 +40,29 @@ export interface CostRule {
   endsOn: Date | null;
   priority: number;
   isActive: boolean;
+  /**
+   * Meios de pagamento em que este custo existe. VAZIO significa "sempre" — o
+   * caso comum não pode exigir preenchimento.
+   */
+  paymentMethods: PaymentMethodKind[];
+  /** Canais em que este custo existe. Vazio significa "sempre". */
+  channels: OrderChannel[];
 }
+
+/** Onde e como a venda aconteceu, quando isso é conhecido. */
+export interface SaleContext {
+  paymentMethod: PaymentMethodKind | null;
+  channel: OrderChannel | null;
+}
+
+/** Os canais que o núcleo conhece. Espelha o enum do Prisma. */
+export type OrderChannel =
+  | 'ONLINE_STORE'
+  | 'INSTAGRAM'
+  | 'WHATSAPP'
+  | 'IN_PERSON'
+  | 'MARKETPLACE'
+  | 'OTHER';
 
 /** What is being sold, as far as rule matching is concerned. */
 export interface RuleTarget {
@@ -75,8 +97,11 @@ export function resolveCostRules(
   rules: readonly CostRule[],
   target: RuleTarget,
   on: Date,
+  sale?: SaleContext,
 ): CostRule[] {
-  const matches = rules.filter((rule) => rule.isActive && applies(rule, target, on));
+  const matches = rules.filter(
+    (rule) => rule.isActive && applies(rule, target, on) && matchesSale(rule, sale),
+  );
 
   const winnerByLabel = new Map<string, CostRule>();
   for (const rule of matches) {
@@ -122,6 +147,33 @@ function applies(rule: CostRule, target: RuleTarget, on: Date): boolean {
     case 'VARIANT':
       return rule.variantId !== null && rule.variantId === target.variantId;
   }
+}
+
+/**
+ * Se este custo existe nesta venda.
+ *
+ * Uma regra sem condição vale sempre. Uma regra COM condição só vale quando a
+ * venda diz o que ela exige — sem contexto (a tela de simulação, um pedido
+ * sincronizado que não reporta canal) ela fica de fora. O contrário seria
+ * cobrar um custo de Pix numa venda no cartão só porque ninguém informou o
+ * meio de pagamento.
+ */
+function matchesSale(rule: CostRule, sale?: SaleContext): boolean {
+  const conditioned = rule.paymentMethods.length > 0 || rule.channels.length > 0;
+  if (!conditioned) return true;
+  if (!sale) return false;
+
+  if (rule.paymentMethods.length > 0) {
+    if (!sale.paymentMethod) return false;
+    if (!rule.paymentMethods.includes(sale.paymentMethod)) return false;
+  }
+
+  if (rule.channels.length > 0) {
+    if (!sale.channel) return false;
+    if (!rule.channels.includes(sale.channel)) return false;
+  }
+
+  return true;
 }
 
 function beats(candidate: CostRule, current: CostRule): boolean {

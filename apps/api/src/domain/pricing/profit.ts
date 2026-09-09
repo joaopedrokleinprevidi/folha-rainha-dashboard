@@ -353,6 +353,7 @@ export const PRICING_DEFINITIONS = {
   commissions: 'Comissões de parceiros geradas pelos cupons usados nos pedidos do período.',
   adjustments:
     'Custos e receitas lançados manualmente em pedidos específicos — o gasto inesperado que a plataforma não registra.',
-  netProfit: 'Receita líquida − CMV − taxa de pagamento − comissões − ajustes.',
+  netProfit:
+    'Receita líquida − CMV − custos por regra − taxa de pagamento − comissões − ajustes.',
   marginPercent: 'Lucro líquido dividido pela receita líquida.',
 } as const;

@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 
+import { ScreenGuide } from '@/components/shared/screen-guide';
 import { cn } from '@/lib/utils';
 
 interface PageHeaderProps {
@@ -19,9 +20,15 @@ export function PageHeader({ title, description, children, className }: PageHead
       )}
     >
       <div className="min-w-0 space-y-1.5">
-        <h1 className="font-display text-2xl leading-tight text-foreground sm:text-[28px]">
-          {title}
-        </h1>
+        <div className="flex items-center gap-2.5">
+          <h1 className="font-display text-2xl leading-tight text-foreground sm:text-[28px]">
+            {title}
+          </h1>
+          {/* Derives itself from the route, so a screen gets its guide without
+              anyone remembering to wire one — and renders nothing when the
+              route has no text yet. */}
+          <ScreenGuide />
+        </div>
         {description ? (
           <p className="max-w-2xl text-sm text-muted-foreground">{description}</p>
         ) : null}

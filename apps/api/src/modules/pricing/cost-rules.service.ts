@@ -1,5 +1,10 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
-import type { CostRule as DbCostRule, Prisma } from '@prisma/client';
+import type {
+  CostRule as DbCostRule,
+  OrderChannel,
+  PaymentMethodKind,
+  Prisma,
+} from '@prisma/client';
 import type { CostRule } from '../../domain/pricing/cost-rules';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { StoreScopeService } from '../stores/store-scope.service';
@@ -57,8 +62,21 @@ export class CostRulesService {
         variantId: body.scope === 'VARIANT' ? (body.variantId ?? null) : null,
         basis: body.basis,
         value: body.value,
-        startsOn: body.startsOn ?? null,
+        // HOJE, não "desde sempre".
+        //
+        // As regras são resolvidas contra a data do PEDIDO, nunca contra hoje —
+        // é o que impede uma embalagem que encareceu de reescrever um mês que já
+        // fechou. Mas com `startsOn` nulo não existe limite inferior, então toda
+        // regra criada pelo painel valia retroativamente para sempre: seis
+        // linhas cadastradas hoje mudariam o lucro de todos os meses passados,
+        // inclusive os números que o operador acabou de conferir.
+        //
+        // Retroagir continua possível, e passa a ser escolha explícita: basta
+        // enviar uma data anterior.
+        startsOn: body.startsOn ?? new Date(),
         endsOn: body.endsOn ?? null,
+        paymentMethods: (body.paymentMethods ?? []) as PaymentMethodKind[],
+        channels: (body.channels ?? []) as OrderChannel[],
         priority: body.priority,
         notes: body.notes ?? null,
       },
@@ -163,6 +181,8 @@ function toEngineRule(row: DbCostRule): CostRule {
     endsOn: row.endsOn,
     priority: row.priority,
     isActive: row.isActive,
+    paymentMethods: row.paymentMethods,
+    channels: row.channels,
   };
 }
 

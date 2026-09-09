@@ -948,6 +948,18 @@ model CostRule {
   startsOn DateTime? @db.Date
   endsOn   DateTime? @db.Date
 
+  /// Payment methods this cost exists in. EMPTY means "always" — the common
+  /// case must never require filling anything in.
+  ///
+  /// A conditioned rule is skipped when the sale does not say what it needs,
+  /// rather than applied by default: charging a Pix-only cost to a card sale
+  /// because nobody recorded the method is the failure that would be silent.
+  paymentMethods PaymentMethodKind[] @default([])
+
+  /// Sales channels this cost exists in. Empty means "always". No platform
+  /// reports a channel, so this only ever matches a manual entry.
+  channels OrderChannel[] @default([])
+
   priority Int     @default(0)
   isActive Boolean @default(true)
   notes    String?

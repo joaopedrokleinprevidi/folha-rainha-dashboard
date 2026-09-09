@@ -125,6 +125,7 @@ export interface CostsResponse extends Page<CostRow> {
 const PROFIT_ORDER_SELECT = {
   id: true,
   placedAt: true,
+  channel: true,
   status: true,
   paymentStatus: true,
   subtotal: true,
@@ -437,6 +438,9 @@ export class PricingService {
             variantId: item.variantId,
           },
           order.placedAt,
+          // As condicionais so podem ser avaliadas com a venda em maos: uma
+          // regra "so no Pix" nao pode valer para um pedido no cartao.
+          { paymentMethod: order.paymentMethodKind, channel: order.channel },
         ),
         Number(item.unitPrice),
         item.quantity,

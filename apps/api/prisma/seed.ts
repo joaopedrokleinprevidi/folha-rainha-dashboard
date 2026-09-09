@@ -202,8 +202,15 @@ const STORE_NAME = 'Loja Folha Rainha';
 const STORE_DOMAIN = 'lojafolharainha.com.br';
 const LOW_STOCK_THRESHOLD = 5;
 
-const CUSTOMER_COUNT = 140;
-const ORDER_COUNT = 520;
+const CUSTOMER_COUNT = 190;
+/**
+ * Calibrado para o porte que o painel precisa demonstrar: uma loja que fatura
+ * por volta de R$ 40 mil no mês, que é a meta cadastrada na loja de treino.
+ *
+ * Com 520 pedidos o mês mais recente fechava em R$ 28 mil, e a tela de meta
+ * mostrava uma loja sempre correndo atrás — o que ensina o recurso errado.
+ */
+const ORDER_COUNT = 760;
 /** Checkouts finished without an account. Keeps the customer link nullable in the demo. */
 const GUEST_ORDER_RATE = 0.08;
 /** Last 30 days vs. the 30 before. */
@@ -1383,7 +1390,19 @@ async function createInChunks<T>(rows: readonly T[], run: (chunk: T[]) => Promis
   }
 }
 
+/**
+ * Pulável de propósito.
+ *
+ * Rodar o seed contra produção para refazer os dados de TREINO não pode
+ * reescrever a senha de quem entra no painel. `SEED_SKIP_ADMIN=1` é o que
+ * separa as duas coisas.
+ */
 async function seedAdminUser(): Promise<void> {
+  if (process.env.SEED_SKIP_ADMIN === '1') {
+    console.log('  Usuário administrador: preservado (SEED_SKIP_ADMIN=1).');
+    return;
+  }
+
   const passwordHash = await hash(ADMIN_PASSWORD, 12);
   await prisma.user.upsert({
     where: { email: ADMIN_EMAIL },
@@ -1406,6 +1425,8 @@ async function seedDemoStore(): Promise<{ id: string }> {
       timezone: 'America/Sao_Paulo',
       language: 'pt',
       lowStockThreshold: LOW_STOCK_THRESHOLD,
+      monthlyRevenueGoal: MONTHLY_REVENUE_GOAL,
+      ownerMonthlySalary: OWNER_MONTHLY_SALARY,
       isDemo: true,
       lastSyncedAt: NOW,
     },
@@ -1420,6 +1441,8 @@ async function seedDemoStore(): Promise<{ id: string }> {
       timezone: 'America/Sao_Paulo',
       language: 'pt',
       lowStockThreshold: LOW_STOCK_THRESHOLD,
+      monthlyRevenueGoal: MONTHLY_REVENUE_GOAL,
+      ownerMonthlySalary: OWNER_MONTHLY_SALARY,
       isDemo: true,
       lastSyncedAt: NOW,
     },
@@ -1434,6 +1457,13 @@ async function seedDemoStore(): Promise<{ id: string }> {
 }
 
 async function wipeDemoData(storeId: string): Promise<void> {
+  // Tudo que o seed cria tem que sair aqui, senão rodar duas vezes duplica —
+  // e um gasto duplicado muda o resultado do mês, que é justamente o número
+  // que a tela existe para responder. Ajustes de pedido saem em cascata com o
+  // pedido, e regras de custo apontam para produtos que também vão embora.
+  await prisma.costRule.deleteMany({ where: { storeId } });
+  await prisma.expense.deleteMany({ where: { storeId } });
+  await prisma.capitalMovement.deleteMany({ where: { storeId } });
   // Commissions reference both orders and coupons, so they go first.
   await prisma.commissionEntry.deleteMany({ where: { storeId } });
   // Orders cascade into their items and their coupon links.
@@ -1928,6 +1958,517 @@ async function persistOrders(
 // Report
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Custos, gastos e capital — o que faz a loja de treino ter TODAS as telas
+// ---------------------------------------------------------------------------
+
+/**
+ * O catálogo e os pedidos já vinham completos. O que faltava era o outro lado
+ * do painel: o custo que não está no `costPrice`, o dinheiro que sai sem passar
+ * por venda nenhuma, e o dinheiro do dono que entrou e saiu.
+ *
+ * Sem isso, três telas ficam vazias na loja de treino — Regras de custo,
+ * Despesas e Resultado do mês — e são exatamente as três que explicam por que o
+ * faturamento não é o lucro.
+ */
+
+/** A meta que a tela de meta compara contra. */
+const MONTHLY_REVENUE_GOAL = 40_000;
+
+/**
+ * O que o dono se paga. Não é despesa cadastrada: é configuração da loja, e o
+ * resultado do mês avisa quando está em zero, porque uma loja que "dá lucro"
+ * sem pagar o dono não dá lucro — troca salário por prejuízo escondido.
+ */
+const OWNER_MONTHLY_SALARY = 3_500;
+
+/** Quantos meses de gasto o treino tem. Espelha a janela dos pedidos. */
+const EXPENSE_MONTHS = 6;
+
+/** Primeiro dia do mês, N meses atrás, como data pura. */
+function monthStartUtc(monthsAgo: number): Date {
+  return new Date(Date.UTC(NOW.getFullYear(), NOW.getMonth() - monthsAgo, 1));
+}
+
+/** Um dia dentro daquele mês, como data pura. */
+function dayInMonthUtc(monthsAgo: number, day: number): Date {
+  return new Date(Date.UTC(NOW.getFullYear(), NOW.getMonth() - monthsAgo, day));
+}
+
+interface DemoCostRule {
+  label: string;
+  scope: 'STORE' | 'CATEGORY' | 'PRODUCT' | 'VARIANT';
+  categoryName?: Category;
+  basis: 'PER_UNIT' | 'PERCENT_OF_PRICE';
+  value: number;
+  paymentMethods?: readonly string[];
+  channels?: readonly string[];
+  priority?: number;
+  notes: string;
+}
+
+/**
+ * As regras que o treino traz, escolhidas para cobrir cada eixo do recurso.
+ *
+ * Nenhuma delas repete um dinheiro que o painel já cobra em outro lugar, e essa
+ * é a única regra de composição que importa aqui: a taxa do adquirente já vem
+ * das regras de taxa, a comissão de cupom já vem do razão de comissões, e o
+ * custo da peça já está no `costPrice`. O que entra aqui é o que ainda não
+ * estava em lugar nenhum.
+ */
+const DEMO_COST_RULES: readonly DemoCostRule[] = [
+  {
+    label: 'Embalagem',
+    scope: 'STORE',
+    basis: 'PER_UNIT',
+    value: 2.8,
+    notes: 'Caixa, papel de seda, lacre e cartão de agradecimento.',
+  },
+  {
+    label: 'Energia e maquinário',
+    scope: 'STORE',
+    basis: 'PER_UNIT',
+    value: 1.35,
+    notes: 'Rateio da conta de luz e do desgaste da prensa por peça produzida.',
+  },
+  {
+    label: 'Marketing',
+    scope: 'STORE',
+    basis: 'PERCENT_OF_PRICE',
+    value: 8,
+    notes: 'Fatia do preço reservada para tráfego e conteúdo. Percentual de propósito: acompanha o preço.',
+  },
+  {
+    label: 'Estampa',
+    scope: 'CATEGORY',
+    categoryName: 'Camisetas Brancas',
+    basis: 'PER_UNIT',
+    value: 7.5,
+    notes: 'Transfer em base clara — uma passada de prensa.',
+  },
+  {
+    label: 'Estampa',
+    scope: 'CATEGORY',
+    categoryName: 'Camisetas Coloridas',
+    basis: 'PER_UNIT',
+    value: 9.2,
+    notes: 'Base escura pede camada branca antes da arte, e a tinta é mais caro.',
+  },
+  {
+    label: 'Estampa',
+    scope: 'CATEGORY',
+    categoryName: 'Oversize',
+    basis: 'PER_UNIT',
+    value: 11,
+    notes: 'Arte grande nas costas, duas passadas.',
+  },
+  {
+    label: 'Estampa',
+    scope: 'CATEGORY',
+    categoryName: 'Linha Santo Daime',
+    basis: 'PER_UNIT',
+    value: 8.4,
+    notes: 'Bordado no peito e transfer nas costas.',
+  },
+  // Condicionais: existem só em parte das vendas, e é isso que elas ensinam.
+  {
+    label: 'Antecipação de recebíveis',
+    scope: 'STORE',
+    basis: 'PERCENT_OF_PRICE',
+    value: 2.2,
+    paymentMethods: ['CREDIT_CARD'],
+    notes: 'O que se paga para não esperar 30 dias. Não é a taxa do adquirente — essa já está nas regras de taxa.',
+  },
+  {
+    label: 'Embalagem para presente',
+    scope: 'STORE',
+    basis: 'PER_UNIT',
+    value: 3.5,
+    channels: ['INSTAGRAM', 'WHATSAPP'],
+    notes: 'Venda por direct e WhatsApp quase sempre é presente, e vai embalada.',
+  },
+  {
+    label: 'Sacola e etiqueta na feira',
+    scope: 'STORE',
+    basis: 'PER_UNIT',
+    value: 1.9,
+    channels: ['IN_PERSON'],
+    notes: 'Só na venda presencial: na loja online o item já vai na caixa dos Correios.',
+  },
+];
+
+/**
+ * As regras, mais duas sobreposições que só existem para mostrar o mecanismo:
+ * o MESMO nome declarado num nível mais específico substitui o mais amplo.
+ */
+async function persistCostRules(
+  storeId: string,
+  products: readonly BuiltProduct[],
+  productIdByExternalId: Map<string, string>,
+  variantIdByExternalId: Map<string, string>,
+): Promise<number> {
+  // Desde o começo da janela: uma regra que só valesse de hoje em diante
+  // deixaria o histórico inteiro de lucro sem os custos que ele teve.
+  const startsOn = new Date(
+    Date.UTC(FIRST_DAY.getFullYear(), FIRST_DAY.getMonth(), FIRST_DAY.getDate()),
+  );
+
+  const rows: Prisma.CostRuleCreateManyInput[] = DEMO_COST_RULES.map((rule) => ({
+    storeId,
+    label: rule.label,
+    scope: rule.scope,
+    categoryName: rule.categoryName ?? null,
+    basis: rule.basis,
+    value: rule.value.toFixed(3),
+    startsOn,
+    endsOn: null,
+    paymentMethods: (rule.paymentMethods ?? []) as never,
+    channels: (rule.channels ?? []) as never,
+    priority: rule.priority ?? 0,
+    isActive: true,
+    notes: rule.notes,
+  }));
+
+  // A camiseta branca que leva arte nas duas faces: mesma "Estampa", mas mais
+  // caro que a média da categoria, dito no nível do produto.
+  const whiteShirt = products.find(
+    (product) =>
+      product.entry.category === 'Camisetas Brancas' && product.entry.status === 'ACTIVE',
+  );
+  const whiteShirtId = whiteShirt ? productIdByExternalId.get(whiteShirt.externalId) : undefined;
+
+  if (whiteShirt && whiteShirtId) {
+    rows.push({
+      storeId,
+      label: 'Estampa',
+      scope: 'PRODUCT',
+      productId: whiteShirtId,
+      basis: 'PER_UNIT',
+      value: (14).toFixed(3),
+      startsOn,
+      priority: 0,
+      isActive: true,
+      notes: 'Arte na frente e nas costas: duas passadas de prensa nesta peça.',
+    });
+
+    // E o GG dessa mesma peça, que gasta mais tecido de transfer ainda.
+    const gg = whiteShirt.variants.find((variant) => variant.name.includes('GG'));
+    const ggId = gg ? variantIdByExternalId.get(gg.externalId) : undefined;
+
+    if (ggId) {
+      rows.push({
+        storeId,
+        label: 'Estampa',
+        scope: 'VARIANT',
+        variantId: ggId,
+        basis: 'PER_UNIT',
+        value: (16.5).toFixed(3),
+        startsOn,
+        priority: 0,
+        isActive: true,
+        notes: 'O GG leva a arte em escala maior, e o transfer é vendido por metro.',
+      });
+    }
+  }
+
+  await prisma.costRule.createMany({ data: rows });
+  return rows.length;
+}
+
+interface DemoExpenseTotals {
+  expenses: number;
+  monthlyExpenseTotal: number;
+  capital: number;
+  contributed: number;
+  withdrawn: number;
+}
+
+/** Assinatura ou salário: sai todo mês, e o mês fechado guarda o valor dele. */
+const MONTHLY_EXPENSES: readonly {
+  description: string;
+  category: string;
+  amount: number;
+}[] = [
+  { description: 'Plano da Nuvemshop', category: 'FERRAMENTAS', amount: 89 },
+  { description: 'Internet do ateliê', category: 'FERRAMENTAS', amount: 129.9 },
+  { description: 'Canva Pro', category: 'FERRAMENTAS', amount: 54.9 },
+  { description: 'Contabilidade (Simples Nacional)', category: 'PESSOAS', amount: 289 },
+  { description: 'Ajudante meio período', category: 'PESSOAS', amount: 1_200 },
+  { description: 'Aluguel do ateliê', category: 'OUTROS', amount: 950 },
+  { description: 'Energia elétrica', category: 'INSUMOS', amount: 186.4 },
+];
+
+/**
+ * O dinheiro que sai sem passar por venda, e o dinheiro do dono.
+ *
+ * Os gastos que dependem do movimento — imposto, Correios, tráfego — são
+ * calculados sobre o faturamento de CADA mês, e não sorteados. Um gasto que não
+ * conversa com a venda faz a tela de resultado parecer aleatória, e o operador
+ * aprende a não confiar nela.
+ */
+async function persistExpensesAndCapital(
+  storeId: string,
+  orders: readonly BuiltOrder[],
+): Promise<DemoExpenseTotals> {
+  const rows: Prisma.ExpenseCreateManyInput[] = [];
+
+  // Recorrentes: uma linha por assinatura, aberta no início da janela.
+  const recurringStart = monthStartUtc(EXPENSE_MONTHS - 1);
+  for (const expense of MONTHLY_EXPENSES) {
+    rows.push({
+      storeId,
+      description: expense.description,
+      category: expense.category as never,
+      amount: expense.amount.toFixed(2),
+      recurrence: 'MONTHLY',
+      competenceMonth: null,
+      startsOn: recurringStart,
+      endsOn: null,
+      recognitionMonths: 1,
+      paidOn: null,
+      source: 'MANUAL',
+      notes: null,
+    });
+  }
+
+  // Faturamento por mês, para os gastos que acompanham o movimento.
+  const revenueByMonth = new Map<number, { cents: number; orders: number }>();
+  for (const order of orders) {
+    if (!order.countsAsRevenue) continue;
+    const months =
+      (NOW.getFullYear() - order.placedAt.getFullYear()) * 12 +
+      (NOW.getMonth() - order.placedAt.getMonth());
+    if (months < 0 || months >= EXPENSE_MONTHS) continue;
+    const current = revenueByMonth.get(months) ?? { cents: 0, orders: 0 };
+    revenueByMonth.set(months, {
+      cents: current.cents + order.totalCents,
+      orders: current.orders + 1,
+    });
+  }
+
+  for (let monthsAgo = EXPENSE_MONTHS - 1; monthsAgo >= 0; monthsAgo -= 1) {
+    const month = revenueByMonth.get(monthsAgo) ?? { cents: 0, orders: 0 };
+    const competenceMonth = monthStartUtc(monthsAgo);
+    const revenue = month.cents / 100;
+
+    // Tráfego pago: cresce com a loja, mas nunca acompanha exatamente.
+    rows.push({
+      storeId,
+      description: 'Tráfego pago (Meta Ads)',
+      category: 'MARKETING' as never,
+      amount: Math.max(420, revenue * (0.055 + rand() * 0.02)).toFixed(2),
+      recurrence: 'ONE_OFF',
+      competenceMonth,
+      recognitionMonths: 1,
+      paidOn: dayInMonthUtc(monthsAgo, 28),
+      source: 'MANUAL',
+      notes: 'Investimento do mês em anúncios.',
+    });
+
+    // Correios: cada pedido enviado tem um custo, e ele é do mês do envio.
+    if (month.orders > 0) {
+      rows.push({
+        storeId,
+        description: 'Correios e transportadora',
+        category: 'FRETE_ENVIO' as never,
+        amount: (month.orders * (16.5 + rand() * 4)).toFixed(2),
+        recurrence: 'ONE_OFF',
+        competenceMonth,
+        recognitionMonths: 1,
+        paidOn: dayInMonthUtc(monthsAgo, 25),
+        source: 'MANUAL',
+        notes: `Postagens do mês (${month.orders} pedidos).`,
+      });
+    }
+
+    // DAS do Simples: 6% do faturamento, pago no dia 20 do mês SEGUINTE. O do
+    // mês passado ainda não saiu — é o que a tela chama de "a pagar".
+    if (revenue > 0) {
+      rows.push({
+        storeId,
+        description: 'DAS — Simples Nacional',
+        category: 'IMPOSTOS' as never,
+        amount: (revenue * 0.06).toFixed(2),
+        recurrence: 'ONE_OFF',
+        competenceMonth,
+        recognitionMonths: 1,
+        paidOn: monthsAgo <= 1 ? null : dayInMonthUtc(monthsAgo - 1, 20),
+        source: 'MANUAL',
+        notes: 'Vence no dia 20 do mês seguinte.',
+      });
+    }
+
+    // Compra de mercadoria: caixa agora, CMV quando a peça vende. Não entra no
+    // resultado do mês por isso, e a tela precisa de um caso assim para
+    // explicar a diferença.
+    if (monthsAgo % 2 === 1) {
+      rows.push({
+        storeId,
+        description: 'Compra de camisetas lisas',
+        category: 'COMPRA_MERCADORIA' as never,
+        amount: (2_400 + rand() * 2_100).toFixed(2),
+        recurrence: 'ONE_OFF',
+        competenceMonth,
+        recognitionMonths: 1,
+        paidOn: dayInMonthUtc(monthsAgo, 8),
+        source: 'MANUAL',
+        notes: 'Vira CMV conforme as peças saem, não no mês da compra.',
+      });
+      rows.push({
+        storeId,
+        description: 'Frete da compra de tecido',
+        category: 'FRETE_COMPRA' as never,
+        amount: (180 + rand() * 140).toFixed(2),
+        recurrence: 'ONE_OFF',
+        competenceMonth,
+        recognitionMonths: 1,
+        paidOn: dayInMonthUtc(monthsAgo, 9),
+        source: 'MANUAL',
+        notes: 'Frete para RECEBER a mercadoria: é custo da peça.',
+      });
+    }
+  }
+
+  // Um gasto que se espalha: o ensaio serve a coleção inteira, então jogar tudo
+  // num mês faria aquele mês parecer um desastre e os cinco seguintes,
+  // lucrativos demais.
+  rows.push({
+    storeId,
+    description: 'Ensaio fotográfico da coleção',
+    category: 'MARKETING' as never,
+    amount: (1_800).toFixed(2),
+    recurrence: 'ONE_OFF',
+    competenceMonth: monthStartUtc(4),
+    recognitionMonths: 6,
+    paidOn: dayInMonthUtc(4, 12),
+    source: 'MANUAL',
+    notes: 'Reconhecido em 6 meses: as fotos servem a coleção toda.',
+  });
+
+  rows.push({
+    storeId,
+    description: 'Manutenção da prensa térmica',
+    category: 'EQUIPAMENTO' as never,
+    amount: (480).toFixed(2),
+    recurrence: 'ONE_OFF',
+    competenceMonth: monthStartUtc(2),
+    recognitionMonths: 1,
+    paidOn: dayInMonthUtc(2, 17),
+    source: 'MANUAL',
+    notes: null,
+  });
+
+  // Parcelado: 12x, seis já pagas e seis à frente. É o que transforma
+  // "faltam 6 de 12" num COUNT em vez de numa conta de cabeça.
+  const installmentGroup = 'demo-prensa-40x50';
+  for (let index = 1; index <= 12; index += 1) {
+    const monthsAgo = EXPENSE_MONTHS - index;
+    rows.push({
+      storeId,
+      description: 'Prensa térmica 40x50',
+      category: 'EQUIPAMENTO' as never,
+      amount: (291.58).toFixed(2),
+      recurrence: 'ONE_OFF',
+      competenceMonth: monthStartUtc(monthsAgo),
+      recognitionMonths: 1,
+      paidOn: monthsAgo >= 1 ? dayInMonthUtc(monthsAgo, 10) : null,
+      installmentGroup,
+      installmentIndex: index,
+      installmentCount: 12,
+      source: 'MANUAL',
+      notes: index === 1 ? 'Comprada em 12x sem juros.' : null,
+    });
+  }
+
+  await createInChunks(rows, (chunk) => prisma.expense.createMany({ data: chunk }));
+
+  // Capital: o dinheiro do dono entrando e saindo. Sem isso a tela não
+  // consegue responder quanto dele ainda está parado em mercadoria.
+  const capital: Prisma.CapitalMovementCreateManyInput[] = [
+    {
+      storeId,
+      direction: 'CONTRIBUTION',
+      amount: (8_000).toFixed(2),
+      occurredOn: monthStartUtc(EXPENSE_MONTHS - 1),
+      notes: 'Capital inicial: primeira compra de tecido e a prensa.',
+    },
+    {
+      storeId,
+      direction: 'CONTRIBUTION',
+      amount: (3_000).toFixed(2),
+      occurredOn: dayInMonthUtc(3, 6),
+      notes: 'Aporte para dobrar o estoque antes da alta.',
+    },
+    {
+      storeId,
+      direction: 'WITHDRAWAL',
+      amount: (1_500).toFixed(2),
+      occurredOn: dayInMonthUtc(3, 28),
+      notes: 'Retirada do sócio.',
+    },
+    {
+      storeId,
+      direction: 'WITHDRAWAL',
+      amount: (2_200).toFixed(2),
+      occurredOn: dayInMonthUtc(1, 27),
+      notes: 'Retirada do sócio.',
+    },
+  ];
+
+  await prisma.capitalMovement.createMany({ data: capital });
+
+  return {
+    expenses: rows.length,
+    monthlyExpenseTotal: MONTHLY_EXPENSES.reduce((sum, item) => sum + item.amount, 0),
+    capital: capital.length,
+    contributed: 11_000,
+    withdrawn: 3_700,
+  };
+}
+
+/** Custos que só apareceram depois da venda, espalhados pelos pedidos da loja. */
+const DEMO_ADJUSTMENTS: readonly { kind: string; description: string; amount: number }[] = [
+  { kind: 'EXTRA_COST', description: 'Reenvio por extravio dos Correios', amount: 34.9 },
+  { kind: 'EXTRA_COST', description: 'Peça refeita: estampa saiu torta', amount: 28 },
+  { kind: 'EXTRA_FEE', description: 'Taxa extra do gateway por chargeback', amount: 12.5 },
+  { kind: 'EXTRA_DISCOUNT', description: 'Abatimento por atraso na entrega', amount: 20 },
+  { kind: 'EXTRA_INCOME', description: 'Indenização dos Correios pelo extravio', amount: 34.9 },
+  { kind: 'EXTRA_COST', description: 'Embalagem reforçada para caneca', amount: 6.4 },
+];
+
+/**
+ * Um punhado de ajustes em pedidos reais da loja.
+ *
+ * As vendas manuais já vinham com os seus. Estes existem porque o custo
+ * imprevisto acontece mais na loja online — e porque o operador precisa ver que
+ * o lucro de um pedido pode mudar depois que ele fechou.
+ */
+async function persistOrderAdjustments(storeId: string): Promise<number> {
+  const orders = await prisma.order.findMany({
+    where: { storeId, source: 'PLATFORM', status: { not: 'CANCELLED' } },
+    select: { id: true },
+    orderBy: { placedAt: 'desc' },
+    take: 90,
+  });
+
+  const rows: Prisma.OrderAdjustmentCreateManyInput[] = [];
+  for (let index = 0; index < orders.length; index += 6) {
+    const order = orders[index];
+    const adjustment = DEMO_ADJUSTMENTS[(index / 6) % DEMO_ADJUSTMENTS.length];
+    if (!order || !adjustment) continue;
+
+    rows.push({
+      orderId: order.id,
+      kind: adjustment.kind as never,
+      description: adjustment.description,
+      amount: adjustment.amount.toFixed(2),
+    });
+  }
+
+  await prisma.orderAdjustment.createMany({ data: rows });
+  return rows.length;
+}
+
 function report(
   products: readonly BuiltProduct[],
   customers: readonly BuiltCustomer[],
@@ -1935,6 +2476,15 @@ function report(
   itemCount: number,
   affiliate: { partners: number; coupons: number; commissions: number; owed: number },
   manual: { orders: number; onDemand: number; adjustments: number; revenue: number },
+  training: {
+    costRules: number;
+    expenses: number;
+    monthlyExpenseTotal: number;
+    capital: number;
+    contributed: number;
+    withdrawn: number;
+    adjustments: number;
+  },
 ): void {
   const variants = products.flatMap((product) => product.variants);
   const revenueOrders = orders.filter((order) => order.countsAsRevenue);
@@ -2009,8 +2559,26 @@ function report(
   );
   line('Pedidos sem cadastro', `${guestOrders} (${percent(guestOrders, orders.length)})`);
   console.log('  ' + '-'.repeat(58));
-  line('Login', ADMIN_EMAIL);
-  line('Senha', ADMIN_PASSWORD);
+  line('Regras de custo', `${training.costRules}`);
+  line(
+    'Gastos lançados',
+    `${training.expenses} (${brl.format(training.monthlyExpenseTotal)}/mês recorrente)`,
+  );
+  line('Salário do dono', brl.format(OWNER_MONTHLY_SALARY));
+  line(
+    'Capital',
+    `${training.capital} movimentos — ${brl.format(training.contributed)} aportados, ${brl.format(training.withdrawn)} retirados`,
+  );
+  line('Ajustes em pedidos da loja', `${training.adjustments}`);
+  console.log('  ' + '-'.repeat(58));
+  // Com o admin preservado, imprimir a senha padrão seria uma linha errada
+  // num relatório que existe justamente para ser conferido.
+  if (process.env.SEED_SKIP_ADMIN === '1') {
+    line('Login', 'preservado (SEED_SKIP_ADMIN=1)');
+  } else {
+    line('Login', ADMIN_EMAIL);
+    line('Senha', ADMIN_PASSWORD);
+  }
   console.log('');
 }
 
@@ -2044,7 +2612,20 @@ async function main(): Promise<void> {
   const affiliate = await persistPartnersAndCommissions(store.id, -3, orders);
   const manual = await persistManualSales(store.id, variantIdByExternalId, products);
 
-  report(products, customers, orders, itemCount, affiliate, manual);
+  const costRules = await persistCostRules(
+    store.id,
+    products,
+    productIdByExternalId,
+    variantIdByExternalId,
+  );
+  const spend = await persistExpensesAndCapital(store.id, orders);
+  const adjustments = await persistOrderAdjustments(store.id);
+
+  report(products, customers, orders, itemCount, affiliate, manual, {
+    costRules,
+    ...spend,
+    adjustments,
+  });
   console.log(`  Concluído em ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
   console.log('');
 }

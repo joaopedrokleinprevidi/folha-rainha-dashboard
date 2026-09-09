@@ -118,12 +118,15 @@ export const SCREEN_GUIDES: ScreenGuide[] = [
       'Errar para cima é o pior lado: você reinveste, precifica e retira dinheiro em cima de um número inflado. É por isso que esta é a tela que mais muda o valor do painel.',
     ],
     how: [
-      'A tela abre já filtrada no que está faltando — essa é a fila de trabalho.',
-      'Digite e vá para a próxima. Salva em lote, sem recarregar a página.',
-      'Se muitas peças compartilham o mesmo custo, use Regras de custo em vez de digitar uma a uma.',
+      'A tela abre já filtrada no que está faltando — essa é a fila de trabalho, ordenada pelo que mais vende.',
+      'A lista é por PRODUTO. Digite no campo "Custo p/ todas" e o valor entra em todas as variações dele; abra o accordion depois só para acertar a peça que fugiu da regra.',
+      'Custos em lote preenche a página inteira de uma vez: por valor fixo, por margem alvo, ou criando um componente de custo com nome.',
+      'Ficha de preço, em cada variação, responde a pergunta inversa: quanto cobrar para chegar na margem que você quer, em cada forma de pagamento.',
     ],
     watch: [
       'O custo é SEU e nunca é enviado para a loja. Pode preencher sem medo: nada aqui altera preço, estoque ou qualquer coisa na vitrine.',
+      'Custo da peça e componente de custo são coisas diferentes. O custo da peça é o total que você pagou pela peça pronta; o componente é uma parcela com nome, cobrada por fora. Se a impressão já está dentro do custo da peça, criar uma regra de impressão conta o mesmo dinheiro duas vezes.',
+      'A margem do produto fechado só aparece quando TODAS as variações dele têm custo. Uma média sobre parte das peças seria um número exato e mentiroso.',
     ],
   },
   {

@@ -18,6 +18,7 @@ import {
   createCostRuleBody,
   createFeeRuleBody,
   listCostsQuery,
+  priceSheetQuery,
   pricingOverviewQuery,
   productProfitQuery,
   storeScopeQuery,
@@ -28,6 +29,7 @@ import {
   type CreateCostRuleBody,
   type CreateFeeRuleBody,
   type ListCostsQuery,
+  type PriceSheetQuery,
   type PricingOverviewQuery,
   type ProductProfitQuery,
   type StoreScopeQuery,
@@ -38,6 +40,7 @@ import {
 import {
   PricingService,
   type CostsResponse,
+  type PriceSheet,
   type PricingOverview,
   type ProductProfitRow,
 } from './pricing.service';
@@ -70,6 +73,19 @@ export class PricingController {
     @Query(new ZodValidationPipe(listCostsQuery)) query: ListCostsQuery,
   ): Promise<CostsResponse> {
     return this.pricing.costs(query);
+  }
+
+  /**
+   * Quanto cobrar por uma variacao, e o que sobra em cada forma de pagamento.
+   *
+   * Somente leitura, e de proposito: a ficha responde um "e se", nao muda preco
+   * nem na loja nem aqui.
+   */
+  @Get('price-sheet')
+  priceSheet(
+    @Query(new ZodValidationPipe(priceSheetQuery)) query: PriceSheetQuery,
+  ): Promise<PriceSheet> {
+    return this.pricing.priceSheet(query);
   }
 
   @Patch('costs')

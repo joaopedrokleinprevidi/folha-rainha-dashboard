@@ -1,4 +1,9 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { AdjustmentKind } from '@prisma/client';
 import type { Store } from '@prisma/client';
@@ -26,7 +31,20 @@ import {
   computeRuleCosts,
   resolveCostRules,
   type CostRule,
+  type OrderChannel,
 } from '../../domain/pricing/cost-rules';
+import {
+  parseDiscounts,
+  sheetScenarios,
+  toComposition,
+} from '../../domain/pricing/price-sheet';
+import {
+  marginAt,
+  suggestPrice,
+  type PriceComposition,
+  type PriceOutcome,
+  type PriceScenario,
+} from '../../domain/pricing/suggested-price';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { resolveDateRange } from '../analytics/date-range';
 import { StoreScopeService } from '../stores/store-scope.service';
@@ -38,6 +56,7 @@ import {
 } from './fee-rules.service';
 import type {
   ListCostsQuery,
+  PriceSheetQuery,
   PricingOverviewQuery,
   ProductProfitQuery,
   ProductProfitSort,
@@ -116,8 +135,82 @@ export interface CostRow {
   unitsSold90d: number;
 }
 
-export interface CostsResponse extends Page<CostRow> {
+/**
+ * Um produto e suas variações, que é como a fila de custos é trabalhada.
+ *
+ * O agregado do produto existe para a linha fechada do accordion — o operador
+ * decide se abre olhando para ele. Por isso `marginPercent` é null enquanto
+ * QUALQUER variação estiver sem custo: uma margem calculada sobre parte das
+ * peças é um número certo que engana, e o painel inteiro perde crédito quando
+ * o operador descobre.
+ */
+export interface ProductCostGroup {
+  productId: string;
+  productName: string;
+  imageUrl: string | null;
+  categories: string[];
+  priceMin: number;
+  priceMax: number;
+  variantCount: number;
+  variantsWithoutCost: number;
+  /** Null enquanto houver variação sem custo. */
+  marginPercent: number | null;
+  unitsSold90d: number;
+  variants: CostRow[];
+}
+
+export interface CostsResponse extends Page<ProductCostGroup> {
   summary: { total: number; withCost: number; withoutCost: number };
+}
+
+/** Uma parcela do custo, com nome, para a ficha poder MOSTRAR de onde vem. */
+export interface PriceSheetComponent {
+  label: string;
+  basis: 'PER_UNIT' | 'PERCENT_OF_PRICE';
+  /** Reais por peça, ou pontos percentuais do preço. */
+  value: number;
+  /** Quanto isso dá em reais no preço de hoje. */
+  amount: number;
+  scope: 'STORE' | 'CATEGORY' | 'PRODUCT' | 'VARIANT';
+  /** True quando a regra só existe em certos meios de pagamento ou canais. */
+  conditional: boolean;
+}
+
+export interface PriceSheetScenario {
+  key: string;
+  label: string;
+  paymentMethod: PaymentMethodKind;
+  installments: number | null;
+  discountPercent: number;
+  commissionPercent: number;
+  feePercent: number;
+  feeFixed: number;
+  /** False quando não há regra de taxa cadastrada: a taxa entra como zero. */
+  hasFeeRule: boolean;
+  components: PriceSheetComponent[];
+  composition: PriceComposition;
+  /** O que sobra vendendo pelo preço que está na etiqueta hoje. */
+  current: PriceOutcome;
+  /** A etiqueta que entrega a margem alvo. Null quando não existe preço possível. */
+  suggestedPrice: number | null;
+  suggested: PriceOutcome | null;
+}
+
+export interface PriceSheet {
+  variantId: string;
+  productId: string;
+  productName: string;
+  variantName: string | null;
+  sku: string | null;
+  imageUrl: string | null;
+  categories: string[];
+  /** O preço de hoje. É o ponto de comparação de tudo na ficha. */
+  price: number;
+  costPrice: number | null;
+  targetMarginPercent: number;
+  channel: OrderChannel | null;
+  scenarios: PriceSheetScenario[];
+  definitions: Record<string, string>;
 }
 
 // --- Row shapes loaded from the database ----------------------------------
@@ -197,8 +290,23 @@ interface ProductAccumulator {
   cogs: number;
 }
 
+/** A fila de custos pagina por PRODUTO: 25 produtos e ~90 variacoes por pagina. */
+const PRODUCTS_PER_COST_PAGE = 25;
+
 /** The bulk cost screen shows a variant's recent demand, always over 90 days. */
 const SALES_WINDOW = { range: '90d' } as const;
+
+const PRICE_SHEET_DEFINITIONS: Record<string, string> = {
+  recebido: 'Preço menos o desconto dado no checkout. É o que de fato entra na loja.',
+  taxa: 'O que o meio de pagamento retém do recebido, pela regra de taxa cadastrada.',
+  custoPeca: 'O custo da variação, digitado na fila de custos.',
+  componentes:
+    'Custos com nome (impressão, embalagem, marketing) que valem por regra e aparecem separados.',
+  margem:
+    'Sobra dividida pelo RECEBIDO, nunca pelo custo. Margem de 60% quer dizer que 60 centavos de cada real que entrou ficaram.',
+  precoSugerido:
+    'A etiqueta que entrega a margem alvo neste cenário, já resolvendo a circularidade de taxa e custo percentual incidirem sobre o próprio preço.',
+};
 
 @Injectable()
 export class PricingService {
@@ -308,40 +416,67 @@ export class PricingService {
 
   // --- Costs ----------------------------------------------------------------
 
+  /**
+   * A fila de custos, agrupada por PRODUTO.
+   *
+   * A paginação conta produtos, não variações, e é o que torna o accordion
+   * possível: paginar por variação parte um produto ao meio na virada de
+   * página, e o mesmo produto apareceria em dois cards, cada um com um
+   * agregado que não é verdade.
+   *
+   * Pela mesma razão, `missing` filtra o GRUPO e não a linha
+   * (`variants: { some: { costPrice: null } }`): trazer só as variações sem
+   * custo abriria o accordion com 3 de 4 e o total do produto mentiria por
+   * omissão. O filtro escolhe QUAIS produtos aparecem; dentro dele, aparecem
+   * todas as variações.
+   */
   async costs(query: ListCostsQuery): Promise<CostsResponse> {
     const store = await this.storeScope.resolve(query.storeId);
-    const request = normalizePageRequest({ page: query.page, perPage: query.perPage });
+    const request = normalizePageRequest({
+      page: query.page,
+      perPage: query.perPage ?? PRODUCTS_PER_COST_PAGE,
+    });
 
-    const scoped = costsWhere(store.id, query.search);
-    const where: Prisma.ProductVariantWhereInput = query.missing
-      ? { AND: [scoped, { costPrice: null }] }
-      : scoped;
+    const scopedVariants = costsWhere(store.id, query.search);
+    const productWhere = costsProductWhere(store.id, query.search, query.missing);
 
-    // The summary deliberately ignores the `missing` filter — it is the counter
-    // that filter is toggled FROM, so narrowing it would zero the very number
-    // the operator is working through. Search still narrows it.
-    const [total, withoutCost, matching, variants] = await Promise.all([
-      this.prisma.productVariant.count({ where: scoped }),
+    // O resumo ignora o filtro `missing` de propósito: ele é o contador de onde
+    // esse filtro é ligado, então estreitá-lo zeraria justamente o número que o
+    // operador está trabalhando. A busca continua estreitando.
+    const [total, withoutCost, matching, products] = await Promise.all([
+      this.prisma.productVariant.count({ where: scopedVariants }),
       this.prisma.productVariant.count({
-        where: { AND: [scoped, { costPrice: null }] },
+        where: { AND: [scopedVariants, { costPrice: null }] },
       }),
-      this.prisma.productVariant.count({ where }),
-      this.prisma.productVariant.findMany({
-        where,
-        orderBy: [{ product: { name: 'asc' } }, { position: 'asc' }, { id: 'asc' }],
+      this.prisma.product.count({ where: productWhere }),
+      this.prisma.product.findMany({
+        where: productWhere,
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
         skip: (request.page - 1) * request.perPage,
         take: request.perPage,
-        include: COST_ROW_INCLUDE,
+        select: {
+          id: true,
+          name: true,
+          imageUrl: true,
+          // `categories` existe aqui porque uma regra de custo de CATEGORIA não
+          // pode ser resolvida sem ela — a tela precisa saber a que categorias o
+          // produto pertence para dizer quais regras já incidem sobre ele.
+          categories: true,
+          variants: {
+            orderBy: [{ position: 'asc' }, { id: 'asc' }],
+            include: COST_ROW_INCLUDE,
+          },
+        },
       }),
     ]);
 
     const sold = await this.unitsSold(
       store,
-      variants.map((variant) => variant.id),
+      products.flatMap((product) => product.variants.map((variant) => variant.id)),
     );
 
     const page = buildPage(
-      variants.map((variant) => toCostRow(variant, sold.get(variant.id) ?? 0)),
+      products.map((product) => toCostGroup(product, sold)),
       matching,
       request,
     );
@@ -391,6 +526,114 @@ export class PricingService {
     this.logger.log(`Custos atualizados para ${edits.size} variação(ões).`);
 
     return { updated: edits.size };
+  }
+
+  // --- Ficha de preço -------------------------------------------------------
+
+  /**
+   * Quanto cobrar por esta variação, e o que sobra em cada forma de pagamento.
+   *
+   * O resto deste serviço responde "quanto eu lucrei". Aqui a pergunta é a
+   * outra, a que se faz ANTES de vender. A resposta muda por cenário e não por
+   * uma questão de apresentação: uma regra de custo condicionada ao Pix não
+   * existe na venda de cartão, então a composição é recalculada em cada um.
+   *
+   * Uma diferença honesta em relação ao motor de lucro: aqui um custo percentual
+   * incide sobre o RECEBIDO (preço menos desconto), e no fechamento do pedido ele
+   * incide sobre o preço do item. Sem desconto os dois dão o mesmo número, que é
+   * o caso comum; com desconto, esta tela é a que responde "sobre o que eu
+   * realmente recebi".
+   */
+  async priceSheet(query: PriceSheetQuery): Promise<PriceSheet> {
+    const store = await this.storeScope.resolve(query.storeId);
+
+    const variant = await this.prisma.productVariant.findFirst({
+      where: { id: query.variantId, product: { storeId: store.id } },
+      include: {
+        product: { select: { id: true, name: true, imageUrl: true, categories: true } },
+      },
+    });
+    if (!variant) throw new NotFoundException('Variação não encontrada nesta loja.');
+
+    const [feeRules, costRules] = await Promise.all([
+      this.feeRules.loadForEngine(store.id),
+      this.costRules.loadForEngine(store.id),
+    ]);
+
+    const price = Number(variant.price);
+    const costPrice = variant.costPrice === null ? null : Number(variant.costPrice);
+    const channel = query.channel ?? null;
+    const discounts = parseDiscounts(query.discounts);
+
+    const target = {
+      categories: variant.product.categories,
+      productId: variant.product.id,
+      variantId: variant.id,
+    };
+
+    // Hoje, não "desde sempre": uma regra que só começa amanhã não pode entrar
+    // numa decisão de preço tomada agora.
+    const today = new Date();
+
+    const scenarios = sheetScenarios(feeRules).map((shape) => {
+      const feeRule = resolveFeeRule(feeRules, {
+        gateway: null,
+        method: shape.paymentMethod,
+        cardBrand: null,
+        installments: shape.installments,
+      });
+
+      const rules = resolveCostRules(costRules, target, today, {
+        paymentMethod: shape.paymentMethod,
+        channel,
+      });
+
+      const composition = toComposition(costPrice, rules);
+      const scenario: PriceScenario = {
+        label: shape.label,
+        discountPercent: discounts.get(shape.paymentMethod) ?? 0,
+        feePercent: feeRule?.percentFee ?? 0,
+        feeFixed: feeRule?.fixedFee ?? 0,
+        commissionPercent: query.commissionPercent,
+      };
+
+      const current = marginAt(price, composition, scenario);
+      const suggestedPrice = suggestPrice(composition, scenario, query.targetMargin);
+
+      return {
+        key: shape.key,
+        label: shape.label,
+        paymentMethod: shape.paymentMethod,
+        installments: shape.installments,
+        discountPercent: scenario.discountPercent,
+        commissionPercent: scenario.commissionPercent,
+        feePercent: scenario.feePercent,
+        feeFixed: scenario.feeFixed,
+        hasFeeRule: feeRule !== null,
+        components: rules.map((rule) => toSheetComponent(rule, current.received)),
+        composition,
+        current,
+        suggestedPrice,
+        suggested:
+          suggestedPrice === null ? null : marginAt(suggestedPrice, composition, scenario),
+      } satisfies PriceSheetScenario;
+    });
+
+    return {
+      variantId: variant.id,
+      productId: variant.product.id,
+      productName: variant.product.name,
+      variantName: variant.name,
+      sku: variant.sku,
+      imageUrl: variant.product.imageUrl,
+      categories: variant.product.categories,
+      price,
+      costPrice,
+      targetMarginPercent: query.targetMargin,
+      channel,
+      scenarios,
+      definitions: PRICE_SHEET_DEFINITIONS,
+    };
   }
 
   // --- Internals ------------------------------------------------------------
@@ -687,6 +930,72 @@ function sortProductRows(rows: ProductProfitRow[], sort: ProductProfitSort): voi
   });
 }
 
+/**
+ * Quais PRODUTOS entram na página.
+ *
+ * `missing` casa o produto que tem ao menos uma variação sem custo, e o grupo
+ * volta inteiro — a fila de trabalho é "produtos que ainda faltam", e dentro de
+ * cada um o operador vê todas as peças, inclusive as já preenchidas.
+ */
+function costsProductWhere(
+  storeId: string,
+  search?: string,
+  missing?: boolean,
+): Prisma.ProductWhereInput {
+  const where: Prisma.ProductWhereInput = { storeId };
+
+  if (search) {
+    where.OR = [
+      { name: { contains: search, mode: 'insensitive' } },
+      { variants: { some: { sku: { contains: search, mode: 'insensitive' } } } },
+      { variants: { some: { name: { contains: search, mode: 'insensitive' } } } },
+    ];
+  }
+
+  if (missing) where.variants = { some: { costPrice: null } };
+
+  return where;
+}
+
+/** O produto e suas variações, com o agregado que a linha fechada mostra. */
+function toCostGroup(
+  product: {
+    id: string;
+    name: string;
+    imageUrl: string | null;
+    categories: string[];
+    variants: CostVariant[];
+  },
+  sold: Map<string, number>,
+): ProductCostGroup {
+  const variants = product.variants.map((variant) =>
+    toCostRow(variant, sold.get(variant.id) ?? 0),
+  );
+
+  const prices = variants.map((variant) => variant.price);
+  const withoutCost = variants.filter((variant) => variant.costPrice === null).length;
+
+  // Margem só quando TODA peça tem custo. Média sobre parte delas seria um
+  // número exato e mentiroso.
+  const complete = withoutCost === 0 && variants.length > 0;
+  const revenue = variants.reduce((sum, variant) => sum + variant.price, 0);
+  const cost = variants.reduce((sum, variant) => sum + (variant.costPrice ?? 0), 0);
+
+  return {
+    productId: product.id,
+    productName: product.name,
+    imageUrl: product.imageUrl,
+    categories: product.categories,
+    priceMin: prices.length ? round2(Math.min(...prices)) : 0,
+    priceMax: prices.length ? round2(Math.max(...prices)) : 0,
+    variantCount: variants.length,
+    variantsWithoutCost: withoutCost,
+    marginPercent: complete ? unitMarginPercent(revenue, cost) : null,
+    unitsSold90d: variants.reduce((sum, variant) => sum + variant.unitsSold90d, 0),
+    variants,
+  };
+}
+
 function costsWhere(storeId: string, search?: string): Prisma.ProductVariantWhereInput {
   const where: Prisma.ProductVariantWhereInput = { product: { storeId } };
 
@@ -719,12 +1028,6 @@ function toCostRow(variant: CostVariant, unitsSold90d: number): CostRow {
   };
 }
 
-/**
- * The list margin of a single unit: price against cost, with no order around it
- * to charge a fee or a commission to. Running even this through the engine is
- * what keeps the number on this screen and the number on the profit screen the
- * same arithmetic.
- */
 /** Nets an order's manual adjustments; the sign convention lives in the domain. */
 function orderAdjustments(order: { adjustments: { kind: AdjustmentKind; amount: Prisma.Decimal }[] }): number {
   return netAdjustments(
@@ -732,6 +1035,12 @@ function orderAdjustments(order: { adjustments: { kind: AdjustmentKind; amount: 
   );
 }
 
+/**
+ * The list margin of a single unit: price against cost, with no order around it
+ * to charge a fee or a commission to. Running even this through the engine is
+ * what keeps the number on this screen and the number on the profit screen the
+ * same arithmetic.
+ */
 function unitMarginPercent(price: number, costPrice: number | null): number | null {
   if (costPrice === null || price <= 0) return null;
 
@@ -745,4 +1054,19 @@ function unitMarginPercent(price: number, costPrice: number | null): number | nu
     adjustments: 0,
     shippingIsPassThrough: true,
   }).marginPercent;
+}
+
+// --- Ficha de preço --------------------------------------------------------
+
+/** Uma regra vista como linha da ficha, já valorizada sobre o que entrou. */
+function toSheetComponent(rule: CostRule, received: number): PriceSheetComponent {
+  return {
+    label: rule.label,
+    basis: rule.basis,
+    value: rule.value,
+    amount:
+      rule.basis === 'PER_UNIT' ? round2(rule.value) : round2((received * rule.value) / 100),
+    scope: rule.scope,
+    conditional: rule.paymentMethods.length > 0 || rule.channels.length > 0,
+  };
 }

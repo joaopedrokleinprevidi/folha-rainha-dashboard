@@ -194,6 +194,30 @@ export const listCostsQuery = z.object({
 });
 export type ListCostsQuery = z.infer<typeof listCostsQuery>;
 
+/**
+ * A ficha de preço de uma variação.
+ *
+ * `discounts` chega como "PIX:5,BOLETO:3": desconto por meio de pagamento, em
+ * pontos percentuais. Um desconto de Pix é uma política da loja e não existe em
+ * nenhuma tabela — modelá-lo agora seria inventar um cadastro para responder um
+ * "e se". Ele entra como parâmetro do cálculo, do mesmo jeito que a margem alvo.
+ */
+export const priceSheetQuery = z.object({
+  variantId: z.string().trim().min(1).max(64),
+  targetMargin: z.coerce.number().min(0).max(95).default(60),
+  /** Comissão de parceiro no cenário, em pontos percentuais. */
+  commissionPercent: z.coerce.number().min(0).max(90).default(0),
+  /**
+   * O canal do "e se". Omitido, as regras condicionadas a canal simplesmente
+   * não entram — o mesmo critério que `matchesSale` usa para um pedido que não
+   * diz de onde veio.
+   */
+  channel: z.preprocess(emptyToUndefined, z.enum(ORDER_CHANNELS).optional()),
+  discounts: z.preprocess(emptyToUndefined, z.string().trim().max(200).optional()),
+  storeId: optionalText,
+});
+export type PriceSheetQuery = z.infer<typeof priceSheetQuery>;
+
 // --- Bodies ----------------------------------------------------------------
 
 export const updateCostsBody = z.object({

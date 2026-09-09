@@ -22,11 +22,15 @@ export const metadata: Metadata = {
 };
 
 /**
- * A full page of rows, on purpose: the operator is here to type three hundred
- * costs, and every page break is an interruption. It is also under the API's
- * per-request cap, so one screenful is always one PATCH.
+ * Conta PRODUTOS, não variações.
+ *
+ * Vinte e cinco produtos são umas noventa variações na loja da Folha Rainha,
+ * ou seja uma sessão de digitação inteira por página, e ainda cabem num único
+ * PATCH junto com a folga do `MAX_COST_UPDATES`. Paginar por variação era o que
+ * impedia o accordion: a virada de página partia um produto ao meio e o mesmo
+ * produto aparecia em duas páginas, cada uma com um total que não era verdade.
  */
-const PER_PAGE = 100;
+const PER_PAGE = 25;
 
 export default async function PricingCostsPage({
   searchParams,
@@ -111,8 +115,8 @@ export default async function PricingCostsPage({
             />
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
-            Cada página traz as mais vendidas nos últimos 90 dias primeiro — é por onde o
-            lucro mais muda.
+            Cada página traz os produtos mais vendidos nos últimos 90 dias primeiro — é por
+            onde o lucro mais muda. Abra o produto para acertar uma variação específica.
           </p>
         </div>
       ) : null}
@@ -148,8 +152,8 @@ function sortByDemand(data: CostsResponse): CostsResponse {
   const items = [...data.items].sort(
     (a, b) =>
       b.unitsSold90d - a.unitsSold90d ||
-      a.productName.localeCompare(b.productName, 'pt-BR') ||
-      (a.variantName ?? '').localeCompare(b.variantName ?? '', 'pt-BR'),
+      b.variantsWithoutCost - a.variantsWithoutCost ||
+      a.productName.localeCompare(b.productName, 'pt-BR'),
   );
 
   return { ...data, items };

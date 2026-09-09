@@ -5,6 +5,7 @@ import { Loader2, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 import { createCostRule, removeCostRule } from '@/app/(dashboard)/pricing/cost-rules/actions';
+import { ConditionBadges, ConditionPicker } from '@/components/pricing/rule-conditions';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -18,7 +19,14 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { formatCurrency } from '@/lib/format';
-import type { CostRule, CostRuleBasis, CostRuleScope, CreateCostRuleInput } from '@/types/api';
+import type {
+  CostRule,
+  CostRuleBasis,
+  CostRuleScope,
+  CreateCostRuleInput,
+  OrderChannel,
+  PaymentMethodKind,
+} from '@/types/api';
 
 const SCOPE_LABELS: Record<CostRuleScope, string> = {
   STORE: 'Todos os produtos',
@@ -99,8 +107,12 @@ function RuleRow({ rule }: { rule: CostRule }) {
 
   return (
     <li className="flex items-center gap-3 px-4 py-3 text-sm">
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 space-y-1">
         <p className="truncate">{target}</p>
+        {/* Uma regra condicional que aparece igual a uma incondicional é a
+            mentira mais silenciosa desta tela: o operador acha que a taxa do Pix
+            incide em toda venda. */}
+        <ConditionBadges paymentMethods={rule.paymentMethods} channels={rule.channels} />
         {!rule.isActive ? (
           <p className="text-xs text-muted-foreground">inativa</p>
         ) : null}
@@ -143,6 +155,8 @@ function RuleDialog({ categories }: { categories: string[] }) {
   const [categoryName, setCategoryName] = React.useState(categories[0] ?? '');
   const [basis, setBasis] = React.useState<CostRuleBasis>('PER_UNIT');
   const [value, setValue] = React.useState('');
+  const [methods, setMethods] = React.useState<PaymentMethodKind[]>([]);
+  const [channels, setChannels] = React.useState<OrderChannel[]>([]);
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>): void {
     event.preventDefault();
@@ -162,6 +176,8 @@ function RuleDialog({ categories }: { categories: string[] }) {
       scope,
       basis,
       value: parsed,
+      paymentMethods: methods,
+      channels,
       ...(scope === 'CATEGORY' ? { categoryName } : {}),
     };
 
@@ -172,6 +188,8 @@ function RuleDialog({ categories }: { categories: string[] }) {
         toast.success('Regra criada.');
         setLabel('');
         setValue('');
+        setMethods([]);
+        setChannels([]);
         setOpen(false);
       } else {
         setError(result.message);
@@ -283,6 +301,14 @@ function RuleDialog({ categories }: { categories: string[] }) {
               />
             </div>
           </div>
+
+          <ConditionPicker
+            methods={methods}
+            channels={channels}
+            onMethods={setMethods}
+            onChannels={setChannels}
+            disabled={pending}
+          />
 
           {error ? <p className="text-sm text-destructive">{error}</p> : null}
 

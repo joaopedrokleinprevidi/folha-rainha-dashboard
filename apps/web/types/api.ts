@@ -633,7 +633,32 @@ export interface CostRow {
   unitsSold90d: number;
 }
 
-export interface CostsResponse extends Paginated<CostRow> {
+/**
+ * Um produto e suas variações — o item da fila de custos.
+ *
+ * A tela lista PRODUTOS e abre um accordion com as peças, porque é assim que o
+ * operador pensa ("a camiseta Laroyê custa 32 a peça"), e porque paginar por
+ * variação partiria um produto ao meio na virada de página.
+ *
+ * `marginPercent` é null enquanto qualquer variação estiver sem custo: uma
+ * margem calculada sobre parte das peças é um número exato que engana.
+ */
+export interface ProductCostGroup {
+  productId: string;
+  productName: string;
+  imageUrl: string | null;
+  categories: string[];
+  priceMin: number;
+  priceMax: number;
+  variantCount: number;
+  variantsWithoutCost: number;
+  marginPercent: number | null;
+  unitsSold90d: number;
+  variants: CostRow[];
+}
+
+export interface CostsResponse extends Paginated<ProductCostGroup> {
+  /** Conta VARIAÇÕES, não produtos: é a fila real de trabalho. */
   summary: { total: number; withCost: number; withoutCost: number };
 }
 
@@ -1029,6 +1054,13 @@ export interface CostRule {
   endsOn: string | null;
   priority: number;
   isActive: boolean;
+  /**
+   * Vazio = incide em toda venda. Com valores, o custo só entra quando a venda
+   * casa — é o que deixa "taxa do Pix" e "comissão do Instagram" conviverem no
+   * mesmo catálogo sem contaminar as vendas que não são delas.
+   */
+  paymentMethods: PaymentMethodKind[];
+  channels: OrderChannel[];
   notes: string | null;
 }
 
@@ -1040,6 +1072,88 @@ export interface CreateCostRuleInput {
   variantId?: string;
   basis: CostRuleBasis;
   value: number;
+  /** Vazio (ou omitido) = incide em toda venda. */
+  paymentMethods?: PaymentMethodKind[];
+  channels?: OrderChannel[];
   priority?: number;
   notes?: string;
+}
+
+// --- Ficha de preço --------------------------------------------------------
+
+/**
+ * Quanto cobrar por uma variação, e o que sobra em cada forma de pagamento.
+ *
+ * Espelha `PriceSheet` em apps/api. Toda a aritmética vem do servidor de
+ * propósito: um preço sugerido calculado duas vezes, com duas fórmulas, é um
+ * preço que uma hora vai divergir do lucro que o painel mostra depois.
+ */
+
+export interface PriceComposition {
+  /** Custo por peça que não depende do preço: a peça e as regras fixas. */
+  fixedCost: number;
+  /** Custos que são percentual do preço, em pontos (8 = 8%). */
+  percentCost: number;
+}
+
+export interface PriceOutcome {
+  price: number;
+  discount: number;
+  /** O que de fato entrou: preço menos desconto. */
+  received: number;
+  fee: number;
+  commission: number;
+  percentCost: number;
+  fixedCost: number;
+  /** O que sobra depois de tudo. Negativo é prejuízo, e aparece como tal. */
+  net: number;
+  /** Margem sobre o RECEBIDO. Null quando não entrou nada. */
+  marginPercent: number | null;
+}
+
+export interface PriceSheetComponent {
+  label: string;
+  basis: CostRuleBasis;
+  /** Reais por peça, ou pontos percentuais do preço. */
+  value: number;
+  /** Quanto isso dá em reais no preço de hoje. */
+  amount: number;
+  scope: CostRuleScope;
+  /** True quando a regra só existe em certos meios de pagamento ou canais. */
+  conditional: boolean;
+}
+
+export interface PriceSheetScenario {
+  key: string;
+  label: string;
+  paymentMethod: PaymentMethodKind;
+  installments: number | null;
+  discountPercent: number;
+  commissionPercent: number;
+  feePercent: number;
+  feeFixed: number;
+  /** False quando não há regra de taxa cadastrada: a taxa entra como zero. */
+  hasFeeRule: boolean;
+  components: PriceSheetComponent[];
+  composition: PriceComposition;
+  current: PriceOutcome;
+  /** A etiqueta que entrega a margem alvo. Null quando não existe preço possível. */
+  suggestedPrice: number | null;
+  suggested: PriceOutcome | null;
+}
+
+export interface PriceSheet {
+  variantId: string;
+  productId: string;
+  productName: string;
+  variantName: string | null;
+  sku: string | null;
+  imageUrl: string | null;
+  categories: string[];
+  price: number;
+  costPrice: number | null;
+  targetMarginPercent: number;
+  channel: OrderChannel | null;
+  scenarios: PriceSheetScenario[];
+  definitions: Record<string, string>;
 }

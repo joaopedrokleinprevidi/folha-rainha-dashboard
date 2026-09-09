@@ -86,13 +86,33 @@ interface ValuationRow {
 }
 
 /**
- * The order the store owner actually needs: everything that is out of stock,
- * then everything running low, then the rest by remaining units. Managed
- * variants come first so untracked rows never push a real shortage off page 1.
+ * A ordem depende da pergunta, e a tela tem duas.
+ *
+ * Com um nível escolhido nas abas, a pergunta é "o que resolver primeiro", e a
+ * resposta é o mais crítico no topo: menos unidades antes.
+ *
+ * Sem filtro, a pergunta é outra — a própria descrição da tela diz "ajuste as
+ * quantidades por variação" — e abrir pelo mais crítico produzia o pior
+ * mal-entendido possível: a página 1 era inteira de estoque zero, e o dono da
+ * loja concluiu que não tinha estoque nenhum, com 1.732 unidades na prateleira e
+ * o total impresso em letra grande logo acima da tabela. As abas de nível, com a
+ * contagem em cada uma, deixam a fila de faltas a um clique — não é preciso que
+ * ela ocupe a porta de entrada.
+ *
+ * Em ambos os casos, variações com estoque controlado vêm primeiro, para que uma
+ * linha sem controle nunca empurre uma falta de verdade para a página 2.
  */
-const DEFAULT_ORDER: Prisma.ProductVariantOrderByWithRelationInput[] = [
+const ORDER_BY_LEVEL: Prisma.ProductVariantOrderByWithRelationInput[] = [
   { stockManaged: 'desc' },
   { stock: { sort: 'asc', nulls: 'last' } },
+  { product: { name: 'asc' } },
+  { position: 'asc' },
+  { id: 'asc' },
+];
+
+const ORDER_UNFILTERED: Prisma.ProductVariantOrderByWithRelationInput[] = [
+  { stockManaged: 'desc' },
+  { stock: { sort: 'desc', nulls: 'last' } },
   { product: { name: 'asc' } },
   { position: 'asc' },
   { id: 'asc' },
@@ -125,7 +145,7 @@ export class InventoryService {
       this.prisma.productVariant.count({ where }),
       this.prisma.productVariant.findMany({
         where,
-        orderBy: DEFAULT_ORDER,
+        orderBy: query.level ? ORDER_BY_LEVEL : ORDER_UNFILTERED,
         skip: (request.page - 1) * request.perPage,
         take: request.perPage,
         include: ROW_INCLUDE,

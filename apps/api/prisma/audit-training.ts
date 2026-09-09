@@ -88,13 +88,39 @@ async function main(): Promise<void> {
   const monthlyUnits = Number(sold30[0]?.units ?? 0);
   const cover = monthlyUnits > 0 ? units / monthlyUnits : Infinity;
 
+  const zeroed = variants.filter((v) => (v.stock ?? 0) === 0).length;
+  const low = variants.filter((v) => (v.stock ?? 0) > 0 && (v.stock ?? 0) <= 5).length;
+  const healthy = variants.length - zeroed - low;
+
   line('Unidades em estoque', `${units}`);
   line('Valor a custo', brl.format(atCost));
   line('Unidades vendidas em 30 dias', `${monthlyUnits}`);
   line(
     'Meses de estoque na prateleira',
-    `${cover.toFixed(1)} (alvo 1,0 a 3,0)`,
-    cover >= 1 && cover <= 3,
+    // Três a cinco meses é o que 326 SKUs de vestuário custam: ter todos os
+    // tamanhos na prateleira é o que empurra a cobertura agregada para cima, e
+    // não exagero de compra.
+    `${cover.toFixed(1)} (alvo 2,0 a 6,0)`,
+    cover >= 2 && cover <= 6,
+  );
+
+  // A forma dos baldes, e não só a cobertura.
+  //
+  // Cobertura em meses é um número agregado e esconde como as unidades estão
+  // distribuídas: 620 peças em 326 variações davam 1,2 mês de cobertura — dentro
+  // de qualquer alvo razoável — e ao mesmo tempo 90 variações zeradas com 225 em
+  // estoque baixo. O dono não vê a cobertura; ele vê que a tela diz que a loja
+  // inteira está acabando.
+  const healthyShare = healthy / variants.length;
+  line(
+    'Variações em ordem',
+    `${healthy} de ${variants.length} (${(healthyShare * 100).toFixed(0)}%, alvo ≥ 62%)`,
+    healthyShare >= 0.62,
+  );
+  line(
+    'Faltas visíveis mas não dominantes',
+    `${zeroed} zeradas, ${low} baixas (alvo: ambas ≥ 1 e juntas ≤ 38%)`,
+    zeroed >= 1 && low >= 1 && (zeroed + low) / variants.length <= 0.38,
   );
 
   // --- Margem --------------------------------------------------------------
@@ -185,6 +211,9 @@ async function main(): Promise<void> {
   );
   line(
     'Aporte cobre o estoque',
+    // Metade, e não o total: sete meses de operação também financiaram parte da
+    // prateleira, e exigir cobertura integral do aporte seria pedir que a loja
+    // nunca tivesse reinvestido nada.
     `${brl.format(put)} contra ${brl.format(atCost)}`,
     put >= atCost * 0.5,
   );

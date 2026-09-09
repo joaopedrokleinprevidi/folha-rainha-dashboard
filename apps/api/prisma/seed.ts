@@ -821,32 +821,63 @@ function allocateStockFromDemand(
   variants: readonly BuiltVariant[],
   orders: readonly BuiltOrder[],
 ): void {
-  const since = daysAgo(30).getTime();
-  const soldPerMonth = new Map<string, number>();
+  // Noventa dias para CLASSIFICAR, trinta para dimensionar.
+  //
+  // Trinta dias é janela curta demais para dizer que uma variação "não vende":
+  // com 511 peças por mês espalhadas em 326 variações, quase metade do catálogo
+  // não vende nada num mês qualquer sem por isso ser peça morta. Classificar por
+  // trinta dias jogava 140 variações no balde da sobra e enchia a tela de
+  // estoque baixo.
+  const since90 = daysAgo(90).getTime();
+  const sold90 = new Map<string, number>();
 
   for (const order of orders) {
     if (!order.countsAsRevenue) continue;
-    if (order.placedAt.getTime() < since) continue;
+    if (order.placedAt.getTime() < since90) continue;
 
     for (const item of order.items) {
       const key = item.externalVariantId;
       if (typeof key !== 'string') continue;
-      soldPerMonth.set(key, (soldPerMonth.get(key) ?? 0) + (item.quantity ?? 0));
+      sold90.set(key, (sold90.get(key) ?? 0) + (item.quantity ?? 0));
     }
   }
+
+  /** Ritmo mensal daquela variação, medido no trimestre. */
+  const soldPerMonth = new Map<string, number>(
+    [...sold90.entries()].map(([key, units]) => [key, units / 3]),
+  );
 
   for (const variant of variants) {
     const monthly = soldPerMonth.get(variant.externalId) ?? 0;
 
     if (monthly === 0) {
-      // Sobra de compra, não estoque planejado. Uma parte nem isso tem.
-      variant.stock = chance(0.45) ? 0 : randInt(1, 4);
+      // O que não vende não é reposto: fica a sobra da última compra. Uma parte
+      // já acabou, e o resto é o punhado de peças que a tela de capital parado
+      // existe para mostrar.
+      variant.stock = chance(0.2) ? 0 : randInt(2, 6);
       continue;
     }
 
-    // De pouco menos de um mês a pouco mais de dois meses de cobertura.
-    const cover = 0.8 + rand() * 1.4;
-    variant.stock = Math.max(1, Math.round(monthly * cover));
+    // Cobertura em meses, com um PISO por SKU.
+    //
+    // Só a cobertura não basta e a primeira versão desta função provou: 326
+    // variações vendendo 511 peças por mês dão 1,6 peça por variação, então
+    // uma cobertura de um a dois meses punha quase todo o catálogo em uma a
+    // quatro unidades — abaixo do limite de estoque baixo da própria loja.
+    // O painel passava a dizer 90 variações zeradas, 225 baixas e 11 em ordem,
+    // que é tão falso quanto os dezesseis meses que havia antes.
+    //
+    // Nenhuma loja de camiseta compra 1,6 peça de um tamanho: ela compra uma
+    // dúzia e aceita carregar mais meses de cobertura por isso. Com 326 SKUs, a
+    // cobertura AGREGADA de três a quatro meses é a consequência aritmética de
+    // ter todos os tamanhos na prateleira, e não um exagero.
+    // O piso tem que ficar ACIMA do limite de estoque baixo da loja, senão a
+    // aritmética coloca o catálogo inteiro em alerta: com piso 5 e o limite em 5,
+    // o painel dizia 86 variações zeradas e 128 baixas contra 112 em ordem.
+    // Ninguém compra 1,6 peça de um tamanho; compra-se meia dúzia.
+    const cover = 1.2 + rand();
+    const floor = LOW_STOCK_THRESHOLD + randInt(1, 3);
+    variant.stock = Math.max(floor, Math.round(monthly * cover));
   }
 
   // As faltas: entre os campeões, que é onde uma falta dói e onde ela aparece.
@@ -857,8 +888,8 @@ function allocateStockFromDemand(
         (soldPerMonth.get(b.externalId) ?? 0) - (soldPerMonth.get(a.externalId) ?? 0),
     );
 
-  const outOfStock = Math.round(ranked.length * 0.07);
-  const lowStock = Math.round(ranked.length * 0.13);
+  const outOfStock = Math.round(ranked.length * 0.05);
+  const lowStock = Math.round(ranked.length * 0.08);
 
   ranked.slice(0, outOfStock).forEach((variant) => {
     variant.stock = 0;
@@ -2551,7 +2582,7 @@ async function persistExpensesAndCapital(
       // Dimensionado para cobrir o estoque inicial e a prensa. Com R$ 8 mil o
       // dono teria posto menos do que a loja tem parado na prateleira, e a tela
       // de capital ficava com uma identidade que não fecha.
-      amount: (22_000).toFixed(2),
+      amount: (55_000).toFixed(2),
       occurredOn: monthStartUtc(EXPENSE_MONTHS - 1),
       notes: 'Capital inicial: primeira compra de tecido e a prensa.',
     },
@@ -2584,7 +2615,7 @@ async function persistExpensesAndCapital(
     expenses: rows.length,
     monthlyExpenseTotal: MONTHLY_EXPENSES.reduce((sum, item) => sum + item.amount, 0),
     capital: capital.length,
-    contributed: 25_000,
+    contributed: 58_000,
     withdrawn: 3_700,
   };
 }

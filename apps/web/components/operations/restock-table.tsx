@@ -79,7 +79,7 @@ export function RestockTable({ rows, lookbackDays }: RestockTableProps) {
                 onToggle={() => toggle(group.productId)}
                 aside={
                   <span className="tabular text-muted-foreground">
-                    {formatNumber(groupUnits)} peças
+                    {formatNumber(groupUnits)} {groupUnits === 1 ? 'peça' : 'peças'}
                     {groupCost === null ? '' : ` · ${formatCurrency(groupCost)}`}
                   </span>
                 }

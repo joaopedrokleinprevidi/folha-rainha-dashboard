@@ -122,7 +122,10 @@ export function ProductGroupHeader({
             />
           </button>
 
-          <ProductThumbnail src={group.imageUrl} alt={group.productName} />
+          {/* Decorativa: o link ao lado já nomeia o produto, e o botão de
+              recolher também. Repetir o nome no alt fazia um leitor de tela
+              anunciar a mesma camiseta três vezes por linha. */}
+          <ProductThumbnail src={group.imageUrl} alt="" />
 
           <Link
             href={`/products/${group.productId}`}

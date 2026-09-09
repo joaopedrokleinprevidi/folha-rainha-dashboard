@@ -200,11 +200,31 @@ export default async function FinancePage({
                       {expense.source === 'META_ADS' ? ' · automático' : ''}
                     </p>
                   </div>
+                  {/*
+                    O valor que aparece é o que ESTE mês levou, não o valor
+                    cheio do gasto. Um ensaio de R$ 1.800 reconhecido em seis
+                    meses imprimia R$ 1.800 aqui enquanto o total do mês contava
+                    R$ 300, e a lista somava R$ 1.500 mais do que o cabeçalho —
+                    quem conferisse na calculadora achava um erro que não
+                    existia, e parava de confiar na tela.
+
+                    Compra de mercadoria continua aparecendo pelo valor cheio,
+                    porque ela saiu do bolso inteira; o que ela não faz é entrar
+                    no resultado, e a legenda diz isso.
+                  */}
                   <div className="text-right">
-                    <p className="font-medium">{formatCurrency(expense.amount)}</p>
+                    <p className="font-medium">
+                      {formatCurrency(
+                        expense.affectsResult ? expense.recognizedThisMonth : expense.amount,
+                      )}
+                    </p>
                     {!expense.affectsResult ? (
                       <p className="text-xs text-muted-foreground">
                         não é gasto do mês
+                      </p>
+                    ) : expense.recognizedThisMonth !== expense.amount ? (
+                      <p className="text-xs text-muted-foreground">
+                        {formatCurrency(expense.amount)} em {expense.recognitionMonths} meses
                       </p>
                     ) : null}
                   </div>

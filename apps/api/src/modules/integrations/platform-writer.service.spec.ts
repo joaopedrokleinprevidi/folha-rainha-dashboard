@@ -24,6 +24,7 @@ interface WriteRow {
 
 function harness(options: {
   connected?: boolean;
+  isDemo?: boolean;
   writesEnabled?: boolean;
   maxPerMinute?: number;
   writesLastMinute?: number;
@@ -50,6 +51,11 @@ function harness(options: {
   } as unknown as EcommerceAdapter;
 
   const prisma = {
+    store: {
+      async findUnique() {
+        return { id: 'store', isDemo: options.isDemo === true };
+      },
+    },
     storeConnection: {
       async findUnique() {
         return options.connected === false ? null : { status: 'CONNECTED' };
@@ -150,6 +156,32 @@ describe('PlatformWriter — what never leaves', () => {
 
     expect(sent).toHaveLength(0);
     expect(outcome.verified).toBe(true);
+  });
+});
+
+describe('PlatformWriter — the demonstration store', () => {
+  /**
+   * Training mode promises that nothing the operator does is real. Today the
+   * demo store also has no connection, so a push would no-op anyway — but that
+   * is an accident of setup, not a guarantee. Someone connecting a platform to
+   * the demo store, by hand or by accident, must not turn a sandbox into a live
+   * storefront.
+   */
+  it('refuses to send anything, even with a live connection', async () => {
+    const { writer, sent } = harness({ connected: true, isDemo: true });
+
+    const outcome = await writer.pushVariant('store', '42', '7', { price: 129.9 });
+
+    expect(sent).toHaveLength(0);
+    expect(outcome.verified).toBe(true);
+  });
+
+  it('leaves no ledger row, because nothing was ever attempted', async () => {
+    const { writer, rows } = harness({ connected: true, isDemo: true });
+
+    await writer.pushProduct('store', '42', { name: 'Camiseta' });
+
+    expect(rows).toHaveLength(0);
   });
 });
 

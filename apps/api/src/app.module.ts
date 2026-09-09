@@ -1,5 +1,6 @@
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, type NestModule } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
+import { RequestContextMiddleware } from './infrastructure/context/request-context.middleware';
 import { InfrastructureModule } from './infrastructure/infrastructure.module';
 import { AnalyticsModule } from './modules/analytics/analytics.module';
 import { AuthModule } from './modules/auth/auth.module';
@@ -18,6 +19,7 @@ import { ProductsModule } from './modules/products/products.module';
 import { SalesModule } from './modules/sales/sales.module';
 import { StoresModule } from './modules/stores/stores.module';
 import { SyncModule } from './modules/sync/sync.module';
+import { TrainingModule } from './modules/training/training.module';
 
 @Module({
   imports: [
@@ -41,10 +43,22 @@ import { SyncModule } from './modules/sync/sync.module';
     OperationsModule,
     SyncModule,
     IntegrationsModule,
+    TrainingModule,
   ],
   providers: [
     // Authentication is on by default; `@Public()` is the explicit exception.
     { provide: APP_GUARD, useClass: JwtAuthGuard },
   ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  /**
+   * Wraps every request in its context BEFORE anything else reads it.
+   *
+   * Applied to '*' on purpose: training mode has to hold for the whole request
+   * or it holds for none of it, and a route added later must inherit it without
+   * anyone remembering to opt in.
+   */
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(RequestContextMiddleware).forRoutes('*');
+  }
+}

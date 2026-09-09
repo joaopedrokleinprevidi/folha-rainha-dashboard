@@ -65,6 +65,23 @@ export class PlatformWriter {
     return connection?.status === 'CONNECTED';
   }
 
+  /**
+   * The demonstration store never reaches a storefront, whatever its state.
+   *
+   * Training mode promises the operator that nothing they do is real. Today the
+   * demo store also happens to have no connection, so a push would no-op on its
+   * own — but that is an accident of setup, not a guarantee, and someone
+   * connecting a platform to it (by hand, or by clicking connect while in
+   * training) would silently turn a sandbox into a live storefront.
+   */
+  private async isDemoStore(storeId: string): Promise<boolean> {
+    const store = await this.prisma.store.findUnique({
+      where: { id: storeId },
+      select: { isDemo: true },
+    });
+    return store?.isDemo === true;
+  }
+
   async pushProduct(
     storeId: string,
     externalProductId: string,
@@ -72,6 +89,7 @@ export class PlatformWriter {
     context: WriteContext = {},
   ): Promise<PushOutcome> {
     if (Object.keys(patch).length === 0) return VERIFIED;
+    if (await this.isDemoStore(storeId)) return VERIFIED;
     if (!(await this.isConnected(storeId))) return VERIFIED;
 
     return this.send(
@@ -99,6 +117,7 @@ export class PlatformWriter {
     // else in the patch is a real storefront value and does get pushed.
     const { costPrice: _costPrice, ...outbound } = patch;
     if (Object.keys(outbound).length === 0) return VERIFIED;
+    if (await this.isDemoStore(storeId)) return VERIFIED;
     if (!(await this.isConnected(storeId))) return VERIFIED;
 
     return this.send(

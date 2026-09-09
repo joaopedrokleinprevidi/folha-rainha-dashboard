@@ -28,11 +28,13 @@ const ROLE_LABELS: Record<AuthUser['role'], string> = {
 interface TopbarProps {
   user: AuthUser;
   storeName?: string | null;
+  /** The real-store / training tabs. Rendered by the layout, which owns the mode. */
+  modeSwitch?: React.ReactNode;
   /** Breadcrumb slot — pages can render their own trail here. */
   children?: React.ReactNode;
 }
 
-export function Topbar({ user, storeName, children }: TopbarProps) {
+export function Topbar({ user, storeName, children, modeSwitch }: TopbarProps) {
   return (
     <header className="sticky top-0 z-30 border-b bg-background/80 backdrop-blur-md supports-[backdrop-filter]:bg-background/70">
       <div className="flex h-16 items-center gap-2 px-4 lg:px-8">
@@ -47,6 +49,7 @@ export function Topbar({ user, storeName, children }: TopbarProps) {
             </div>
           )}
         </div>
+        {modeSwitch}
         <ThemeToggle />
         <UserMenu user={user} />
       </div>

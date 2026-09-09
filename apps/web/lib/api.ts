@@ -5,6 +5,19 @@ import type { ApiError } from '@/types/api';
 const API_URL = (process.env.API_URL ?? 'http://localhost:3333').replace(/\/$/, '');
 const SESSION_COOKIE = 'folha_session';
 
+/**
+ * Which store the dashboard is talking about.
+ *
+ * A cookie rather than a URL parameter: the mode has to survive a navigation,
+ * a form post and a redirect, and a link someone pastes to a colleague must not
+ * silently put them in a sandbox. Readable by the client on purpose — the
+ * topbar renders the current mode — and worth nothing on its own, because the
+ * API decides what training means.
+ */
+export const STORE_MODE_COOKIE = 'folha_store_mode';
+export const STORE_MODE_HEADER = 'x-store-mode';
+export const TRAINING_MODE = 'training';
+
 export class ApiRequestError extends Error {
   constructor(
     readonly status: number,
@@ -34,6 +47,10 @@ export async function apiFetch<T>(
 ): Promise<T> {
   const cookieStore = await cookies();
   const session = cookieStore.get(SESSION_COOKIE)?.value;
+  // Training mode rides on every request from here, which is the whole reason
+  // it can be trusted: this is the only way the dashboard talks to the API, so
+  // a screen cannot forget to carry it and a new screen inherits it for free.
+  const training = cookieStore.get(STORE_MODE_COOKIE)?.value === TRAINING_MODE;
 
   const { body, revalidate, headers, ...rest } = options;
 
@@ -42,6 +59,7 @@ export async function apiFetch<T>(
     headers: {
       'Content-Type': 'application/json',
       ...(session ? { Authorization: `Bearer ${session}` } : {}),
+      ...(training ? { [STORE_MODE_HEADER]: TRAINING_MODE } : {}),
       ...headers,
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),

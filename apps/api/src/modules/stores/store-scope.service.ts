@@ -1,5 +1,6 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import type { Store } from '@prisma/client';
+import { isTrainingRequest } from '../../infrastructure/context/request-context';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 
 /**
@@ -27,6 +28,12 @@ export class StoreScopeService {
    * is the other half of that rule.
    */
   async resolve(storeId?: string | null): Promise<Store> {
+    // Training mode is checked BEFORE anything else, including an explicit id.
+    // The promise the screen makes — "mexa em tudo, nada disso é real" — cannot
+    // depend on the demo store merely happening to have no connection; it has to
+    // be true of every request, whatever it asks for.
+    if (isTrainingRequest()) return this.resolveTraining(storeId);
+
     if (storeId) {
       const store = await this.prisma.store.findUnique({ where: { id: storeId } });
       if (!store) throw new NotFoundException('Loja não encontrada.');
@@ -45,6 +52,36 @@ export class StoreScopeService {
       );
     }
     return store;
+  }
+
+  /**
+   * The demonstration store, and nothing else.
+   *
+   * A request that names a different store is REFUSED rather than quietly
+   * redirected: silently answering about the demo store when the operator asked
+   * about the real one would let them believe they edited what they typed.
+   */
+  private async resolveTraining(storeId?: string | null): Promise<Store> {
+    const demo = await this.prisma.store.findFirst({
+      where: { isDemo: true },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    if (!demo) {
+      throw new NotFoundException(
+        'O modo treino precisa da loja de demonstração, que não existe neste banco. ' +
+          'Rode o seed para criá-la.',
+      );
+    }
+
+    if (storeId && storeId !== demo.id) {
+      throw new BadRequestException(
+        'No modo treino só é possível mexer na loja de demonstração. ' +
+          'Saia do modo treino para operar a loja de verdade.',
+      );
+    }
+
+    return demo;
   }
 
   /** Same as `resolve`, but returns null instead of throwing when empty. */
